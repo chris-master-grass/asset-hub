@@ -1,8 +1,8 @@
 //! Bounded chunk reads retaining the opened file independently of its storage.
 
 use super::{CHUNK_SIZE, blocking, fs};
-use ah_vfs::application::port::{StorageFileReader, StorageFuture};
 use vfs_contract::{BackendFailure, Failure, Operation, ReadRange, StorageError};
+use vfs_core::application::port::{StorageFileReader, StorageFuture};
 
 use cap_std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

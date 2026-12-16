@@ -1,11 +1,11 @@
 //! Directory-handle based local storage, with staged complete-file writes.
 
-use ah_vfs::application::port::{DirectoryBindings, OperationLookup, Storage, StorageFuture};
 use vfs_contract::{
     BackendFailure, Capabilities, DirectoryCursor, DirectoryPage, Failure, Operation, Rejection,
     StorageError,
     adapter::{BoundListRequest, DirectorySelection},
 };
+use vfs_core::application::port::{DirectoryBindings, OperationLookup, Storage, StorageFuture};
 
 use cap_std::fs::Dir;
 use std::num::NonZeroUsize;
@@ -58,8 +58,8 @@ impl WindowsLocalStorage {
     pub(crate) async fn open(
         root: PathBuf,
         kinds: Arc<vfs_contract::StorageKindRegistry>,
-    ) -> Result<Self, ah_vfs::application::driver_error::LifecycleError> {
-        use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
+    ) -> Result<Self, vfs_core::application::driver_error::LifecycleError> {
+        use vfs_core::application::driver_error::{LifecycleError, LifecycleFailure};
         let path = root.clone();
         let dir = tokio::task::spawn_blocking(move || {
             Dir::open_ambient_dir(path, cap_std::ambient_authority())

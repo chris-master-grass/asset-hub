@@ -1,18 +1,18 @@
 //! Stateless local-directory validation and storage opening.
 use crate::{WindowsLocalDriverError, WindowsLocalStorage};
-use ah_vfs::application::driver_error::{DriverError, InstanceConfigErrorKind};
-use ah_vfs::application::driver_info::DriverInfo;
-use ah_vfs::application::dto::{
-    InstanceConfig, InstanceConfigSchema, instance_config_string, validate_instance_config_fields,
-};
-use ah_vfs::application::port::{
-    Driver, DriverFuture, InstanceProvisioner, OpenContext, PreparedConfig, Storage,
-};
-use ah_vfs::domain::DriverKey;
-use ah_vfs::domain::namespace::ChildMountPolicy;
 use vfs_contract::{
     Capabilities, DirectorySupport, Publication, ReadSupport, RenameSupport, WriteSupport,
 };
+use vfs_core::application::driver_error::{DriverError, InstanceConfigErrorKind};
+use vfs_core::application::driver_info::DriverInfo;
+use vfs_core::application::dto::{
+    InstanceConfig, InstanceConfigSchema, instance_config_string, validate_instance_config_fields,
+};
+use vfs_core::application::port::{
+    Driver, DriverFuture, InstanceProvisioner, OpenContext, PreparedConfig, Storage,
+};
+use vfs_core::domain::DriverKey;
+use vfs_core::domain::namespace::ChildMountPolicy;
 
 use std::{
     collections::BTreeMap,

@@ -1,20 +1,20 @@
 #![cfg(target_os = "linux")]
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::operand::{
+use vfs_contract::{BackendFailure, Failure, Rejection};
+use vfs_contract::{RemoveKind, RenameMode};
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::operand::{
     CreateDirectoryMode, CreateDirectoryOperand, ListOperand, ListOperandTarget, StatOperand,
     WriteOperand,
 };
-use ah_vfs::resolve::operand::{RemoveOperand, RenameOperand};
-use ah_vfs::resolve::path::PathExpr;
-use ah_vfs::resolve::path::RootedPath;
-use ah_vfs::resolve::policy::SymlinkAction;
-use vfs_contract::{BackendFailure, Failure, Rejection};
-use vfs_contract::{RemoveKind, RenameMode};
+use vfs_core::resolve::operand::{RemoveOperand, RenameOperand};
+use vfs_core::resolve::path::PathExpr;
+use vfs_core::resolve::path::RootedPath;
+use vfs_core::resolve::policy::SymlinkAction;
 mod common;
 
-use ah_vfs::application::port::{Driver, Storage, StorageFileReader};
 use vfs_contract::WriteMode;
 use vfs_contract::{StorageKind, StoragePath};
+use vfs_core::application::port::{Driver, Storage, StorageFileReader};
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::{error::Error, path::PathBuf, sync::Arc};
@@ -75,9 +75,9 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
     let root = f
         .storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 path("")?.to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -86,9 +86,9 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
     let file = f
         .storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 path("c.txt")?.to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -98,7 +98,7 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
     assert!(file.modified().is_some());
     assert!(matches!(
         f.storage
-            .stat_entry(ah_vfs::resolve::operand::StatOperand::new(path("missing")?.to_rooted_expr(), ah_vfs::resolve::policy::SymlinkAction::Preserve), Default::default())
+            .stat_entry(vfs_core::resolve::operand::StatOperand::new(path("missing")?.to_rooted_expr(), vfs_core::resolve::policy::SymlinkAction::Preserve), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotFound)
     ));
@@ -139,8 +139,10 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
     assert!(
         f.storage
             .list_entries(
-                &ah_vfs::resolve::operand::ListOperand::new(
-                    ah_vfs::resolve::operand::ListOperandTarget::Path(path("b")?.to_rooted_expr()),
+                &vfs_core::resolve::operand::ListOperand::new(
+                    vfs_core::resolve::operand::ListOperandTarget::Path(
+                        path("b")?.to_rooted_expr()
+                    ),
                     Default::default()
                 ),
                 Default::default()
@@ -160,7 +162,7 @@ async fn invalid_dir_queries_fail_explicitly() -> TestResult {
     std::fs::write(f.root.join("file"), b"x")?;
     assert!(matches!(
         f.storage
-            .list_entries(&ah_vfs::resolve::operand::ListOperand::new(ah_vfs::resolve::operand::ListOperandTarget::Path(path("file")?.to_rooted_expr()), Default::default()), Default::default())
+            .list_entries(&vfs_core::resolve::operand::ListOperand::new(vfs_core::resolve::operand::ListOperandTarget::Path(path("file")?.to_rooted_expr()), Default::default()), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotDirectory)
     ));
@@ -172,16 +174,16 @@ async fn dir_creation_and_removal_preserve_root_and_nonempty_dirs() -> TestResul
     let f = fixture().await?;
     assert!(matches!(
         f.storage
-            .create_dir(ah_vfs::resolve::operand::CreateDirectoryOperand::new(path("a/b")?.to_rooted_expr(), ah_vfs::resolve::operand::CreateDirectoryMode::Single), Default::default())
+            .create_dir(vfs_core::resolve::operand::CreateDirectoryOperand::new(path("a/b")?.to_rooted_expr(), vfs_core::resolve::operand::CreateDirectoryMode::Single), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotFound)
     ));
     let entry = f
         .storage
         .create_dir(
-            ah_vfs::resolve::operand::CreateDirectoryOperand::new(
+            vfs_core::resolve::operand::CreateDirectoryOperand::new(
                 path("a/b")?.to_rooted_expr(),
-                ah_vfs::resolve::operand::CreateDirectoryMode::Recursive,
+                vfs_core::resolve::operand::CreateDirectoryMode::Recursive,
             ),
             Default::default(),
         )
@@ -189,16 +191,16 @@ async fn dir_creation_and_removal_preserve_root_and_nonempty_dirs() -> TestResul
     assert_eq!(entry.storage_kind(), &StorageKind::directory());
     f.storage
         .create_dir(
-            ah_vfs::resolve::operand::CreateDirectoryOperand::new(
+            vfs_core::resolve::operand::CreateDirectoryOperand::new(
                 path("a/b")?.to_rooted_expr(),
-                ah_vfs::resolve::operand::CreateDirectoryMode::Recursive,
+                vfs_core::resolve::operand::CreateDirectoryMode::Recursive,
             ),
             Default::default(),
         )
         .await?;
     assert!(matches!(
         f.storage
-            .create_dir(ah_vfs::resolve::operand::CreateDirectoryOperand::new(path("a/b")?.to_rooted_expr(), ah_vfs::resolve::operand::CreateDirectoryMode::Single), Default::default())
+            .create_dir(vfs_core::resolve::operand::CreateDirectoryOperand::new(path("a/b")?.to_rooted_expr(), vfs_core::resolve::operand::CreateDirectoryMode::Single), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
@@ -234,9 +236,9 @@ async fn dir_creation_and_removal_preserve_root_and_nonempty_dirs() -> TestResul
     let root = f
         .storage
         .create_dir(
-            ah_vfs::resolve::operand::CreateDirectoryOperand::new(
+            vfs_core::resolve::operand::CreateDirectoryOperand::new(
                 path("")?.to_rooted_expr(),
-                ah_vfs::resolve::operand::CreateDirectoryMode::Recursive,
+                vfs_core::resolve::operand::CreateDirectoryMode::Recursive,
             ),
             Default::default(),
         )
@@ -245,7 +247,7 @@ async fn dir_creation_and_removal_preserve_root_and_nonempty_dirs() -> TestResul
     assert_eq!(root.storage_kind(), &StorageKind::directory());
     assert!(matches!(
         f.storage
-            .create_dir(ah_vfs::resolve::operand::CreateDirectoryOperand::new(path("")?.to_rooted_expr(), ah_vfs::resolve::operand::CreateDirectoryMode::Single), Default::default())
+            .create_dir(vfs_core::resolve::operand::CreateDirectoryOperand::new(path("")?.to_rooted_expr(), vfs_core::resolve::operand::CreateDirectoryMode::Single), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
@@ -268,7 +270,7 @@ async fn chunked_writes_publish_only_at_commit_and_reads_honor_ranges() -> TestR
     let mut writer = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("data")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -284,8 +286,8 @@ async fn chunked_writes_publish_only_at_commit_and_reads_honor_ranges() -> TestR
     assert!(
         f.storage
             .list_entries(
-                &ah_vfs::resolve::operand::ListOperand::new(
-                    ah_vfs::resolve::operand::ListOperandTarget::Path(path("")?.to_rooted_expr()),
+                &vfs_core::resolve::operand::ListOperand::new(
+                    vfs_core::resolve::operand::ListOperandTarget::Path(path("")?.to_rooted_expr()),
                     Default::default()
                 ),
                 Default::default()
@@ -314,7 +316,7 @@ async fn chunked_writes_publish_only_at_commit_and_reads_honor_ranges() -> TestR
     let mut reader = f
         .storage
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 path("data")?.to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),
@@ -340,7 +342,7 @@ async fn chunked_writes_publish_only_at_commit_and_reads_honor_ranges() -> TestR
         let mut reader = f
             .storage
             .read_file(
-                ah_vfs::resolve::operand::ReadOperand::new(
+                vfs_core::resolve::operand::ReadOperand::new(
                     path("data")?.to_rooted_expr(),
                     vfs_contract::ReadRange::new(offset, length)?,
                 ),
@@ -362,18 +364,18 @@ async fn unsupported_replacement_and_aborted_creation_leave_targets_unchanged() 
     std::fs::write(f.root.join("data"), b"original longer contents")?;
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
+            .write_file(vfs_core::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
     assert!(matches!(
-        f.storage.write_file(ah_vfs::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), WriteMode::CreateOrReplace, vfs_contract::Publication::Staged), Default::default()).await,
+        f.storage.write_file(vfs_core::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), WriteMode::CreateOrReplace, vfs_contract::Publication::Staged), Default::default()).await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported)
     ));
     let mut writer = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("discard")?.to_rooted_expr(),
                 WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -407,7 +409,7 @@ async fn unsupported_replacement_and_aborted_creation_leave_targets_unchanged() 
     let mut empty = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("empty")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -426,7 +428,7 @@ async fn dropping_pending_writes_cleans_up_without_publishing() -> TestResult {
     let mut writer = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("pending")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -447,7 +449,7 @@ async fn concurrent_create_new_writers_cannot_overwrite_each_other() -> TestResu
     let mut first = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("same")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -458,7 +460,7 @@ async fn concurrent_create_new_writers_cannot_overwrite_each_other() -> TestResu
     let mut second = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("same")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -488,7 +490,7 @@ async fn failed_commit_is_terminal_and_preserves_a_concurrently_created_target()
     let mut writer = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("data")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -512,7 +514,7 @@ async fn failed_commit_is_terminal_and_preserves_a_concurrently_created_target()
     let mut writer = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("directory")?.to_rooted_expr(),
                 WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -536,7 +538,7 @@ async fn sessions_keep_resources_after_the_storage_handle_is_dropped() -> TestRe
     let mut reader = f
         .storage
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 path("read")?.to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),
@@ -546,7 +548,7 @@ async fn sessions_keep_resources_after_the_storage_handle_is_dropped() -> TestRe
     let mut writer = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("write")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -570,32 +572,32 @@ async fn wrong_entry_types_and_root_writes_are_rejected() -> TestResult {
     for name in ["", "directory"] {
         assert!(matches!(
             f.storage
-                .read_file(ah_vfs::resolve::operand::ReadOperand::new(path(name)?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
+                .read_file(vfs_core::resolve::operand::ReadOperand::new(path(name)?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
                 .await,
             Err(error) if error.failure() == Failure::Rejected(Rejection::IsDirectory)
         ));
     }
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
+            .write_file(vfs_core::resolve::operand::WriteOperand::new(path("")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
             .await,
-        Err(error) if ah_vfs::resolve::ResolveFailure::from_error(&error) == ah_vfs::resolve::ResolveFailure::RootProtected
+        Err(error) if vfs_core::resolve::ResolveFailure::from_error(&error) == vfs_core::resolve::ResolveFailure::RootProtected
     ));
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("directory")?.to_rooted_expr(), WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
+            .write_file(vfs_core::resolve::operand::WriteOperand::new(path("directory")?.to_rooted_expr(), WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
     assert!(matches!(
         f.storage
-            .create_dir(ah_vfs::resolve::operand::CreateDirectoryOperand::new(path("file/sub")?.to_rooted_expr(), ah_vfs::resolve::operand::CreateDirectoryMode::Recursive), Default::default())
+            .create_dir(vfs_core::resolve::operand::CreateDirectoryOperand::new(path("file/sub")?.to_rooted_expr(), vfs_core::resolve::operand::CreateDirectoryMode::Recursive), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotDirectory)
     ));
     assert!(matches!(
         f.storage
-            .read_file(ah_vfs::resolve::operand::ReadOperand::new(path("missing")?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
+            .read_file(vfs_core::resolve::operand::ReadOperand::new(path("missing")?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotFound)
     ));
@@ -676,9 +678,9 @@ async fn rename_handles_files_dirs_conflicts_and_replacement() -> TestResult {
 
 #[tokio::test]
 async fn rename_uses_the_actual_slot_and_concurrent_arrivals_cannot_overwrite() -> TestResult {
-    use ah_vfs::resolve::LookupContext;
     use std::os::unix::fs::symlink;
     use vfs_contract::MutationOutcome;
+    use vfs_core::resolve::LookupContext;
 
     let f = fixture().await?;
     std::fs::create_dir_all(f.root.join("work/directory/child"))?;
@@ -850,9 +852,9 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
         assert_eq!(
             f.storage
                 .stat_entry(
-                    ah_vfs::resolve::operand::StatOperand::new(
+                    vfs_core::resolve::operand::StatOperand::new(
                         path(name)?.to_rooted_expr(),
-                        ah_vfs::resolve::policy::SymlinkAction::Preserve
+                        vfs_core::resolve::policy::SymlinkAction::Preserve
                     ),
                     Default::default()
                 )
@@ -861,9 +863,9 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
             &StorageKind::symlink()
         );
     }
-    let target = ah_vfs::resolve::read_link(
+    let target = vfs_core::resolve::read_link(
         f.storage.as_ref(),
-        ah_vfs::resolve::path::PathExpr::parse("/dangling")?,
+        vfs_core::resolve::path::PathExpr::parse("/dangling")?,
         Default::default(),
     )
     .await?;
@@ -874,7 +876,7 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
     );
     assert!(matches!(
         f.storage.stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(ah_vfs::resolve::path::PathExpr::parse("/linked/file")?, ah_vfs::resolve::policy::SymlinkAction::FollowWithinInstance),
+            vfs_core::resolve::operand::StatOperand::new(vfs_core::resolve::path::PathExpr::parse("/linked/file")?, vfs_core::resolve::policy::SymlinkAction::FollowWithinInstance),
             Default::default(),
         ).await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotFound)
@@ -882,8 +884,8 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
     let page = f
         .storage
         .list_entries(
-            &ah_vfs::resolve::operand::ListOperand::new(
-                ah_vfs::resolve::operand::ListOperandTarget::Path(path("")?.to_rooted_expr()),
+            &vfs_core::resolve::operand::ListOperand::new(
+                vfs_core::resolve::operand::ListOperandTarget::Path(path("")?.to_rooted_expr()),
                 Default::default(),
             ),
             Default::default(),
@@ -896,36 +898,36 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
     );
     assert!(matches!(
         f.storage
-            .read_file(ah_vfs::resolve::operand::ReadOperand::new(path("leaf")?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
+            .read_file(vfs_core::resolve::operand::ReadOperand::new(path("leaf")?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotFound)
     ));
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("leaf")?.to_rooted_expr(), WriteMode::CreateOrReplace, vfs_contract::Publication::Staged), Default::default())
+            .write_file(vfs_core::resolve::operand::WriteOperand::new(path("leaf")?.to_rooted_expr(), WriteMode::CreateOrReplace, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported)
     ));
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("dangling")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
+            .write_file(vfs_core::resolve::operand::WriteOperand::new(path("dangling")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
     assert!(matches!(
         f.storage
-            .stat_entry(ah_vfs::resolve::operand::StatOperand::new(path("linked/file")?.to_rooted_expr(), ah_vfs::resolve::policy::SymlinkAction::Preserve), ah_vfs::resolve::LookupContext {
-                intermediate_symlinks: ah_vfs::resolve::policy::IntermediateSymlinks::Reject,
+            .stat_entry(vfs_core::resolve::operand::StatOperand::new(path("linked/file")?.to_rooted_expr(), vfs_core::resolve::policy::SymlinkAction::Preserve), vfs_core::resolve::LookupContext {
+                intermediate_symlinks: vfs_core::resolve::policy::IntermediateSymlinks::Reject,
                 ..Default::default()
             })
             .await,
-        Err(error) if ah_vfs::resolve::ResolveFailure::from_error(&error) == ah_vfs::resolve::ResolveFailure::SymlinkNotAllowed
+        Err(error) if vfs_core::resolve::ResolveFailure::from_error(&error) == vfs_core::resolve::ResolveFailure::SymlinkNotAllowed
     ));
     assert!(
         f.storage
             .list_entries(
-                &ah_vfs::resolve::operand::ListOperand::new(
-                    ah_vfs::resolve::operand::ListOperandTarget::Path(
+                &vfs_core::resolve::operand::ListOperand::new(
+                    vfs_core::resolve::operand::ListOperandTarget::Path(
                         path("linked")?.to_rooted_expr()
                     ),
                     Default::default()
@@ -938,7 +940,7 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
     assert!(
         f.storage
             .read_file(
-                ah_vfs::resolve::operand::ReadOperand::new(
+                vfs_core::resolve::operand::ReadOperand::new(
                     path("linked/file")?.to_rooted_expr(),
                     vfs_contract::ReadRange::FULL
                 ),
@@ -950,7 +952,7 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
     assert!(
         f.storage
             .write_file(
-                ah_vfs::resolve::operand::WriteOperand::new(
+                vfs_core::resolve::operand::WriteOperand::new(
                     path("linked/new")?.to_rooted_expr(),
                     vfs_contract::WriteMode::CreateNew,
                     vfs_contract::Publication::Staged
@@ -963,9 +965,9 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
     assert!(
         f.storage
             .create_dir(
-                ah_vfs::resolve::operand::CreateDirectoryOperand::new(
+                vfs_core::resolve::operand::CreateDirectoryOperand::new(
                     path("linked/new")?.to_rooted_expr(),
-                    ah_vfs::resolve::operand::CreateDirectoryMode::Recursive
+                    vfs_core::resolve::operand::CreateDirectoryMode::Recursive
                 ),
                 Default::default()
             )
@@ -1046,7 +1048,7 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
 async fn nested_writes_without_atomic_parent_binding_are_rejected_before_staging() -> TestResult {
     let f = fixture().await?;
     std::fs::create_dir(f.root.join("parent"))?;
-    let request = ah_vfs::resolve::operand::WriteOperand::new(
+    let request = vfs_core::resolve::operand::WriteOperand::new(
         path("parent/file")?.to_rooted_expr(),
         WriteMode::CreateNew,
         vfs_contract::Publication::Atomic,
@@ -1068,7 +1070,7 @@ async fn non_utf8_dir_entries_fail_without_lossy_conversion() -> TestResult {
     std::fs::write(f.root.join(OsString::from_vec(b"file-\xff".to_vec())), b"x")?;
     assert!(matches!(
         f.storage
-            .list_entries(&ah_vfs::resolve::operand::ListOperand::new(ah_vfs::resolve::operand::ListOperandTarget::Path(path("")?.to_rooted_expr()), Default::default()), Default::default())
+            .list_entries(&vfs_core::resolve::operand::ListOperand::new(vfs_core::resolve::operand::ListOperandTarget::Path(path("")?.to_rooted_expr()), Default::default()), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Backend(BackendFailure::UnrepresentableName)
     ));
@@ -1083,7 +1085,7 @@ async fn new_files_are_private() -> TestResult {
     let mut writer = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("new")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -1106,7 +1108,7 @@ async fn invalid_component_fails_before_recursive_creation() -> TestResult {
             vfs_contract::EntryNameError::TooLong
         ))
     );
-    assert!(ah_vfs::resolve::path::PathExpr::parse(&address).is_err());
+    assert!(vfs_core::resolve::path::PathExpr::parse(&address).is_err());
     assert!(!f.root.join("created").exists());
     Ok(())
 }

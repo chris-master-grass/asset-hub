@@ -4,6 +4,8 @@
 
 `vfs-storage` 定义存储路径、名称和存储种类，`vfs-contract` 定义请求、能力、元数据和错误。gRPC 和 Wasm 共用 `assethub.vfs.v17` Protobuf 定义。插件在 `Description.storage_kinds` 中声明自定义种类。内置的 `core:file`、`core:directory` 和 `core:symlink` 无需声明。响应中的 `Entry.kind` 必须是该驱动已注册的完整标识，只有普通文件可以带 `size`。宿主使用 `vfs-entry` 中的类型树为条目分类，逻辑子类型不改变底层操作语义。旧协议插件需要重新构建。
 
+宿主在创建存储实例时分配全局唯一的 `StorageInstanceId`（UUID v7），并将不可变的 `DriverKey` 存入实例记录。`vfs-core` 按实例 ID 查询、更新、打开和删除实例，列表也可以按驱动筛选。多个挂载可以引用同一实例，各自拥有独立的 `MountId`。停用的挂载仍会阻止删除实例。旧版 SQLite 组合主键表需要显式迁移，宿主拒绝加载旧表并保留原数据。
+
 应用负责虚拟路径与挂载解析。Rust guest SDK 接收领域请求，在传输边界完成编解码。每次打开存储实例都建立独立会话，读写流绑定该会话的实例代次。
 
 ## 默认权限

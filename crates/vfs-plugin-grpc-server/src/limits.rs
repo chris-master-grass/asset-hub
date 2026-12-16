@@ -1,5 +1,3 @@
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
 use std::{
     io,
     pin::Pin,
@@ -18,6 +16,8 @@ use tonic::{
     Status,
     transport::server::{Connected, TcpConnectInfo},
 };
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::driver_error::{LifecycleError, LifecycleFailure};
 
 /// Shared admission limits for one plugin server, across all connections.
 /// `serve_*` also applies connection and HTTP/2 limits. Custom server builders

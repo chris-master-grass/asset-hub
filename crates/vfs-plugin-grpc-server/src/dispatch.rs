@@ -1,7 +1,4 @@
 //! Native server dispatch with stream-owned, bounded Storage resources.
-use ah_vfs::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
-use ah_vfs::application::port::*;
-use ah_vfs::domain::InstanceId;
 use futures_util::FutureExt;
 use std::{
     collections::HashMap,
@@ -14,6 +11,9 @@ use std::{
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch};
 use vfs_contract::{BackendFailure, EntryName, Failure, Operation, Rejection, StorageError};
 use vfs_contract::{ContractViolation, adapter::EntryExpectation};
+use vfs_core::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
+use vfs_core::application::port::*;
+use vfs_core::domain::StorageInstanceId;
 use vfs_plugin_codec as c;
 use vfs_plugin_protocol::{self as p, Operation as Op, Value};
 
@@ -172,8 +172,8 @@ impl Resources {
 fn missing(operation: Operation) -> DriverError {
     StorageError::without_effects(operation, Failure::Backend(BackendFailure::Closed), None).into()
 }
-fn id(s: &str) -> Result<InstanceId, DriverError> {
-    InstanceId::parse(s).map_err(|error| {
+fn id(s: &str) -> Result<StorageInstanceId, DriverError> {
+    StorageInstanceId::parse(s).map_err(|error| {
         LifecycleError::with_source(LifecycleFailure::InvalidRequest, error).into()
     })
 }
@@ -323,7 +323,7 @@ impl Drop for InitializationGuard<'_> {
 }
 impl Generation {
     fn new(driver: Arc<dyn Driver>) -> Result<Self, DriverError> {
-        let generation = InstanceId::generate().as_str().to_owned();
+        let generation = ah_id::UuidV7::new().to_string();
         let description = c::describe(driver.as_ref(), generation);
         p::negotiate(&description, &[])
             .map_err(|source| LifecycleError::with_source(LifecycleFailure::Unsupported, source))?;
@@ -1048,7 +1048,7 @@ mod request_validation_tests {
         assert!(
             storage
                 .source()
-                .and_then(|e| e.downcast_ref::<ah_vfs::domain::InstanceIdError>())
+                .and_then(|e| e.downcast_ref::<vfs_core::domain::StorageInstanceIdError>())
                 .is_some()
         );
         Ok(())

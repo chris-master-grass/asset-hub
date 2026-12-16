@@ -1,8 +1,8 @@
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tonic::metadata::MetadataMap;
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::driver_error::{LifecycleError, LifecycleFailure};
 
 #[derive(Clone)]
 pub(crate) struct AuthToken([u8; 32]);

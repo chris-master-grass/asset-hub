@@ -1,0 +1,333 @@
+use common::Backend;
+mod common;
+
+use vfs_core::application::driver_catalog::DriverCatalog;
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::driver_info::DriverInfo;
+use vfs_core::application::error::DriverCatalogError;
+use vfs_core::application::port::{Driver, DriverFuture, Storage};
+use vfs_core::domain::namespace::{
+    ChildMountPolicy, Mount, MountId, MountTable, MountTableError, VirtualPath,
+};
+use vfs_core::domain::{DriverKey, DriverKeyError, StorageInstanceId};
+
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::task::{Context, Poll, Waker};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+// Catalog tests use an independent fake, not an unfinished storage adapter.
+struct TestStorage;
+
+impl Storage for TestStorage {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
+        vfs_contract::Capabilities::default()
+    }
+
+    fn chunk_size(&self) -> NonZeroUsize {
+        NonZeroUsize::MIN
+    }
+}
+
+struct TestDriver {
+    info: DriverInfo,
+    storage: Arc<dyn Storage>,
+    opens: AtomicUsize,
+    fail: bool,
+}
+
+impl common::Backend for TestDriver {
+    fn info(&self) -> &DriverInfo {
+        &self.info
+    }
+
+    fn open(
+        &self,
+        context: vfs_core::application::port::OpenContext,
+    ) -> DriverFuture<'_, Arc<dyn Storage>> {
+        let instance_id = context.instance_id().clone();
+        Box::pin(async move {
+            self.opens.fetch_add(1, Ordering::Relaxed);
+            if self.fail {
+                Err(DriverError::InstanceNotFound(instance_id))
+            } else {
+                Ok(self.storage.clone())
+            }
+        })
+    }
+}
+
+fn driver(
+    key: &str,
+    name: &str,
+    policy: ChildMountPolicy,
+    fail: bool,
+) -> Result<Arc<TestDriver>, Box<dyn std::error::Error>> {
+    driver_with_kinds(
+        key,
+        name,
+        policy,
+        fail,
+        vfs_contract::StorageKindRegistry::builder().build()?,
+    )
+}
+
+fn driver_with_kinds(
+    key: &str,
+    name: &str,
+    policy: ChildMountPolicy,
+    fail: bool,
+    kinds: vfs_contract::StorageKindRegistry,
+) -> Result<Arc<TestDriver>, Box<dyn std::error::Error>> {
+    Ok(Arc::new(TestDriver {
+        info: DriverInfo::builder()
+            .storage_kinds(kinds)
+            .capabilities(vfs_contract::Capabilities::default())
+            .key(DriverKey::parse(key)?)
+            .name(name.into())
+            .version(semver::Version::new(0, 1, 0))
+            .child_mount_policy(policy)
+            .build(),
+        storage: Arc::new(TestStorage),
+        opens: AtomicUsize::new(0),
+        fail,
+    }))
+}
+
+fn ready<T>(future: impl Future<Output = T>) -> Result<T, Box<dyn std::error::Error>> {
+    let mut future = Box::pin(future);
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(value) => Ok(value),
+        Poll::Pending => Err("test driver unexpectedly yielded".into()),
+    }
+}
+
+#[test]
+fn all_key_inputs_preserve_identity_and_reject_invalid_characters() -> Result<(), DriverKeyError> {
+    for input in ["builtin.local", "acme.s3", "Acme.s3", "插件.memory"] {
+        let key = DriverKey::parse(input)?;
+        assert_eq!(key.as_str(), input);
+        assert_eq!(input.parse::<DriverKey>()?, key);
+        assert_eq!(DriverKey::try_from(input.to_owned())?, key);
+    }
+    assert_ne!(DriverKey::parse("acme.s3")?, DriverKey::parse("Acme.s3")?);
+    for input in [
+        "",
+        " ",
+        " acme.s3",
+        "acme.s3 ",
+        "acme\ts3",
+        "acme\ns3",
+        "acme\0s3",
+        "acme\u{2003}s3",
+    ] {
+        let expected = DriverKey::parse(input);
+        assert!(expected.is_err(), "accepted {input:?}");
+        assert_eq!(input.parse::<DriverKey>(), expected);
+        assert_eq!(DriverKey::try_from(input.to_owned()), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn duplicate_registration_preserves_the_original_driver_and_its_declarations() -> TestResult {
+    let mut catalog = DriverCatalog::new();
+    let original: Arc<dyn Driver> = common::managed(driver(
+        "builtin.local",
+        "Local",
+        ChildMountPolicy::Allow,
+        false,
+    )?);
+    let key = original.info().key().clone();
+    assert!(catalog.get(&key).is_none());
+    assert!(catalog.list().is_empty());
+    common::register(&mut catalog, common::managed(original.clone()))?;
+    let error = common::register(
+        &mut catalog,
+        common::managed(driver(
+            "builtin.local",
+            "Replacement",
+            ChildMountPolicy::Deny,
+            true,
+        )?),
+    );
+    assert!(
+        matches!(error, Err(DriverCatalogError::AlreadyRegistered(ref duplicate)) if duplicate == &key)
+    );
+    let retained = catalog.get(&key).ok_or("driver missing")?;
+    assert!(Arc::ptr_eq(retained, &original));
+    assert_eq!(retained.info().name(), "Local");
+    assert_eq!(
+        retained.info().child_mount_policy(),
+        ChildMountPolicy::Allow
+    );
+    assert_eq!(catalog.list().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn listing_and_removal_follow_registration_state() -> TestResult {
+    let mut catalog = DriverCatalog::new();
+    for key in ["acme.s3", "builtin.local", "acme.memory"] {
+        common::register(
+            &mut catalog,
+            common::managed(driver(key, key, ChildMountPolicy::Allow, false)?),
+        )?;
+    }
+    assert_eq!(
+        catalog
+            .list()
+            .iter()
+            .map(|driver| driver.info().key().as_str())
+            .collect::<Vec<_>>(),
+        ["acme.memory", "acme.s3", "builtin.local"]
+    );
+    let key = DriverKey::parse("acme.s3")?;
+    let original = catalog.get(&key).ok_or("driver missing")?.clone();
+    let removed = catalog.unregister(&key)?;
+    assert!(Arc::ptr_eq(&original, &removed));
+    assert_eq!(removed.info().key(), &key);
+    assert!(catalog.get(&key).is_none());
+    assert_eq!(catalog.list().len(), 2);
+    assert!(
+        matches!(catalog.unregister(&key), Err(DriverCatalogError::NotRegistered(ref missing)) if missing == &key)
+    );
+    common::register(&mut catalog, common::managed(removed))?;
+    assert!(Arc::ptr_eq(
+        catalog.get(&key).ok_or("driver missing")?,
+        &original
+    ));
+    assert_eq!(catalog.list().len(), 3);
+    Ok(())
+}
+
+#[test]
+fn catalog_returns_the_original_driver_and_handles_outlive_registration() -> TestResult {
+    let mut catalog = DriverCatalog::new();
+    let original = driver("builtin.local", "Local", ChildMountPolicy::Allow, false)?;
+    let key = original.info().key().clone();
+    let expected = original.storage.clone();
+    let erased: Arc<dyn Driver> = common::managed(original.clone());
+    common::register(&mut catalog, common::managed(erased.clone()))?;
+    let duplicate = driver("builtin.local", "Replacement", ChildMountPolicy::Deny, true)?;
+    assert!(common::register(&mut catalog, common::managed(duplicate.clone())).is_err());
+    let retained = catalog.get(&key).ok_or("driver missing")?.clone();
+    assert!(Arc::ptr_eq(&retained, &erased));
+    let storage = ready(retained.open(vfs_core::application::port::OpenContext::new(
+        common::id("builtin.local"),
+        Default::default(),
+    )))??;
+    assert!(Arc::ptr_eq(&storage, &expected));
+    assert_eq!(original.opens.load(Ordering::Relaxed), 1);
+    assert_eq!(duplicate.opens.load(Ordering::Relaxed), 0);
+    drop(catalog.unregister(&key)?);
+    assert!(catalog.get(&key).is_none());
+    let reopened = ready(retained.open(vfs_core::application::port::OpenContext::new(
+        common::id("builtin.local"),
+        Default::default(),
+    )))??;
+    assert!(Arc::ptr_eq(&reopened, &expected));
+    drop(retained);
+    drop(erased);
+    drop(original);
+    assert_eq!(storage.chunk_size(), NonZeroUsize::MIN);
+    Ok(())
+}
+
+#[test]
+fn driver_opening_errors_reach_the_caller() -> TestResult {
+    let mut catalog = DriverCatalog::new();
+    let original = driver("acme.s3", "S3", ChildMountPolicy::Deny, true)?;
+    let key = original.info().key().clone();
+    common::register(&mut catalog, common::managed(original))?;
+    assert!(matches!(
+        ready(catalog.get(&key).ok_or("driver missing")?.open(
+            vfs_core::application::port::OpenContext::new(
+                common::id("acme.s3"),
+                Default::default()
+            )
+        ))?,
+        Err(DriverError::InstanceNotFound(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn mount_table_uses_driver_owned_declarations() -> TestResult {
+    let mut catalog = DriverCatalog::new();
+    for (key, policy) in [
+        ("builtin.local", ChildMountPolicy::Allow),
+        ("acme.s3", ChildMountPolicy::Deny),
+    ] {
+        common::register(
+            &mut catalog,
+            common::managed(driver(key, key, policy, false)?),
+        )?;
+    }
+    let create_mount = |path: &str, key: &str| -> Result<Mount, Box<dyn std::error::Error>> {
+        Ok(Mount::builder()
+            .id(MountId::new())
+            .virtual_path(VirtualPath::parse(path)?)
+            .instance_id(common::id(key))
+            .enabled(true)
+            .build())
+    };
+    let drivers = catalog.list();
+    let lookup = |id: &StorageInstanceId| {
+        drivers
+            .iter()
+            .find(|d| common::id(d.info().key().as_str()) == *id)
+    };
+    let policy =
+        |id: &StorageInstanceId| lookup(id).map(|driver| driver.info().child_mount_policy());
+    let mut table = MountTable::new(create_mount("/", "builtin.local")?)?;
+    let archive = create_mount("/archive", "acme.s3")?;
+    let archive_id = archive.id();
+    table.insert(archive, policy)?;
+    assert!(
+        matches!(table.insert(create_mount("/archive/child", "builtin.local")?, policy),
+        Err(MountTableError::ChildMountsForbidden { instance, .. }) if instance == common::id("acme.s3"))
+    );
+    let path = VirtualPath::parse("/archive/report.txt")?;
+    let resolved = table.resolve(&path)?;
+    assert_eq!(resolved.mount().id(), archive_id);
+    assert_eq!(resolved.relative_path(), "report.txt");
+    let reference = resolved.mount().instance_id();
+    let selected = lookup(reference).ok_or("driver missing")?;
+    ready(selected.open(vfs_core::application::port::OpenContext::new(
+        reference.clone(),
+        Default::default(),
+    )))??;
+    Ok(())
+}
+
+#[test]
+fn catalog_rejects_duplicate_custom_roots_and_releases_them_on_removal() -> TestResult {
+    use vfs_contract::{StorageKind, StorageKindRegistry, StorageKindRegistryError};
+    let kind = StorageKind::try_from("db:connection")?;
+    let make = |key: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let mut kinds = StorageKindRegistry::builder();
+        kinds.register(kind.clone());
+        driver_with_kinds(key, key, ChildMountPolicy::Allow, false, kinds.build()?)
+    };
+    let mut catalog = DriverCatalog::new();
+    common::register(&mut catalog, make("one")?)?;
+    let snapshot = catalog.storage_kinds().clone();
+    assert!(snapshot.contains(&kind));
+    assert!(matches!(common::register(&mut catalog, make("two")?),
+        Err(DriverCatalogError::StorageKinds(StorageKindRegistryError::Duplicate(id))) if id == kind));
+    assert!(catalog.get(&DriverKey::parse("two")?).is_none());
+    catalog.unregister(&DriverKey::parse("one")?)?;
+    assert!(!catalog.storage_kinds().contains(&kind));
+    assert!(snapshot.contains(&kind));
+    common::register(&mut catalog, make("two")?)?;
+    Ok(())
+}

@@ -1,27 +1,27 @@
 #![cfg(target_os = "linux")]
-use ah_vfs::application::mount_runtime::MountRuntime;
-use ah_vfs::resolve::LookupContext;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::path::{PathExpr, RootedPath};
-use ah_vfs::resolve::policy::IntermediateSymlinks;
 use vfs_contract::{Failure, Rejection};
+use vfs_core::application::mount_runtime::MountRuntime;
+use vfs_core::resolve::LookupContext;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::path::{PathExpr, RootedPath};
+use vfs_core::resolve::policy::IntermediateSymlinks;
 mod common;
 
-#[cfg(unix)]
-use ah_vfs::application::driver_catalog::DriverCatalog;
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::dto::{MountRequest, ReadFileRequest};
-use ah_vfs::application::error::EntryError;
-use ah_vfs::application::port::{Driver, Storage, validate_storage_capabilities};
-use ah_vfs::application::service::{EntryService, MountService};
-use ah_vfs::domain::namespace::VirtualPath;
-use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
-use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
 use vfs_contract::{
     AttributeAction as A, AttributeResult as R, BackendFailure, MutationOutcome, Permissions,
     StoragePath, XattrName, XattrWriteMode,
 };
 use vfs_contract::{ReadRange, ReadSupport, RenameMode};
+#[cfg(unix)]
+use vfs_core::application::driver_catalog::DriverCatalog;
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::dto::{MountRequest, ReadFileRequest};
+use vfs_core::application::error::EntryError;
+use vfs_core::application::port::{Driver, Storage, validate_storage_capabilities};
+use vfs_core::application::service::{EntryService, MountService};
+use vfs_core::domain::StorageInstanceId;
+use vfs_core::domain::namespace::VirtualPath;
+use vfs_core::infrastructure::mount_repository::SqliteMountRepository;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::num::NonZeroUsize;
@@ -32,8 +32,8 @@ struct Fixture {
     _dir: tempfile::TempDir,
     root: PathBuf,
     driver: Arc<LinuxLocalDriver>,
-    id: InstanceId,
-    registry: ah_vfs::application::host_instance_registry::HostInstanceRegistry,
+    id: StorageInstanceId,
+    registry: vfs_core::application::host_instance_registry::HostInstanceRegistry,
     storage: Arc<dyn Storage>,
     pool: sqlx::SqlitePool,
 }
@@ -68,7 +68,7 @@ async fn binding_validation_obeys_the_shared_execution_contract() -> TestResult 
     let f = fixture().await?;
     std::fs::create_dir(f.root.join("binding-dir"))?;
     std::os::unix::fs::symlink("file", f.root.join("binding-dir/link"))?;
-    ah_vfs::testing::assert_execution_binding_contract(
+    vfs_core::testing::assert_execution_binding_contract(
         f.storage.as_ref(),
         f.driver.info().capabilities(),
     )
@@ -85,7 +85,7 @@ async fn synthetic_directory_merges_only_its_exact_backend_address() -> TestResu
     mounts
         .mount(MountRequest {
             virtual_path: VirtualPath::parse("/alias/subdir/virtual-child")?,
-            driver_instance: DriverInstance::new(DriverKey::parse("local")?, f.id.clone()),
+            instance_id: f.id.clone(),
         })
         .await?;
 
@@ -104,16 +104,11 @@ fn path(name: &str) -> Result<StoragePath, Box<dyn Error>> {
 async fn services(f: &Fixture) -> Result<(EntryService, MountService), Box<dyn Error>> {
     let repository = Arc::new(SqliteMountRepository::in_memory().await?);
     let mut catalog = DriverCatalog::new();
-    ah_vfs::testing::register_driver(&mut catalog, f.driver.clone())?;
+    vfs_core::testing::register_driver(&mut catalog, f.driver.clone())?;
     let catalog = Arc::new(catalog);
-    let runtime = Arc::new(MountRuntime::new(repository, catalog, Arc::new(ah_vfs::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(f.pool.clone()).await?), None));
+    let runtime = Arc::new(MountRuntime::new(repository, catalog, Arc::new(vfs_core::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(f.pool.clone()).await?), None));
     let mounts = MountService::new(runtime.clone());
-    mounts
-        .initialize_root(DriverInstance::new(
-            DriverKey::parse("local")?,
-            f.id.clone(),
-        ))
-        .await?;
+    mounts.initialize_root(f.id.clone()).await?;
     Ok((EntryService::new(runtime), mounts))
 }
 
@@ -130,7 +125,7 @@ async fn instance_support_matches_driver_and_atomic_publication_is_honored() -> 
     let mut writer = f
         .storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path("new")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Atomic,
@@ -151,9 +146,9 @@ async fn io_and_opening_errors_keep_categories_and_original_sources() -> TestRes
     let error = f
         .storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 path("missing")?.to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -175,15 +170,15 @@ async fn io_and_opening_errors_keep_categories_and_original_sources() -> TestRes
         .err()
         .ok_or("expected closed pool failure")?;
     assert!(
-        matches!(&error, DriverError::Lifecycle(error) if error.failure() == ah_vfs::application::driver_error::LifecycleFailure::Unavailable)
+        matches!(&error, DriverError::Lifecycle(error) if error.failure() == vfs_core::application::driver_error::LifecycleFailure::Unavailable)
     );
     assert!(error.source().is_some());
     assert_eq!(
         f.storage
             .stat_entry(
-                ah_vfs::resolve::operand::StatOperand::new(
+                vfs_core::resolve::operand::StatOperand::new(
                     path("file")?.to_rooted_expr(),
-                    ah_vfs::resolve::policy::SymlinkAction::Preserve
+                    vfs_core::resolve::policy::SymlinkAction::Preserve
                 ),
                 Default::default()
             )
@@ -205,7 +200,7 @@ async fn unavailable_root_is_normalized_before_returning_from_driver_open() -> T
         .err()
         .ok_or("expected missing root")?;
     assert!(
-        matches!(&error, DriverError::Lifecycle(error) if error.failure() == ah_vfs::application::driver_error::LifecycleFailure::Backend)
+        matches!(&error, DriverError::Lifecycle(error) if error.failure() == vfs_core::application::driver_error::LifecycleFailure::Backend)
     );
     assert!(error.source().is_some());
     Ok(())
@@ -418,7 +413,7 @@ async fn attribute_lookup_preserves_the_final_link_and_obeys_intermediate_policy
     symlink("/", f.root.join("alias"))?;
     assert!(f.storage.capabilities().permissions().can_read());
     let execute = |operand: &str, action, intermediate_symlinks| -> Result<_, Box<dyn Error>> {
-        Ok(ah_vfs::resolve::attribute(
+        Ok(vfs_core::resolve::attribute(
             f.storage.as_ref(),
             PathExpr::parse(operand)?,
             LookupContext {
@@ -443,7 +438,7 @@ async fn attribute_lookup_preserves_the_final_link_and_obeys_intermediate_policy
             "../alias/file",
             A::GetPermissions,
             Reject,
-            ah_vfs::resolve::ResolveFailure::SymlinkNotAllowed,
+            vfs_core::resolve::ResolveFailure::SymlinkNotAllowed,
         ),
         (
             "/link/",
@@ -484,7 +479,10 @@ async fn attribute_lookup_preserves_the_final_link_and_obeys_intermediate_policy
             .await
             .err()
             .ok_or("expected lookup rejection")?;
-        assert_eq!(ah_vfs::resolve::ResolveFailure::from_error(&error), reason);
+        assert_eq!(
+            vfs_core::resolve::ResolveFailure::from_error(&error),
+            reason
+        );
         assert_eq!(error.outcome(), MutationOutcome::Unchanged);
     }
     assert_eq!(outside_file.metadata()?.permissions().mode(), outside_mode);
@@ -505,7 +503,7 @@ async fn instance_lookup_does_not_route_again_through_child_mounts() -> TestResu
     mounts
         .mount(MountRequest {
             virtual_path: VirtualPath::parse("/mounted")?,
-            driver_instance: DriverInstance::new(DriverKey::parse("local")?, other.id.clone()),
+            instance_id: other.id.clone(),
         })
         .await?;
 

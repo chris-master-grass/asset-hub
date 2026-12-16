@@ -26,23 +26,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ah-vfs"
-version = "0.1.0"
-dependencies = [
- "ah-id",
- "bon",
- "derive_more",
- "getset",
- "semver",
- "serde_json",
- "sqlx",
- "thiserror",
- "tokio",
- "vfs-contract",
- "vfs-entry",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2078,11 +2061,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "vfs-core"
+version = "0.1.0"
+dependencies = [
+ "ah-id",
+ "bon",
+ "derive_more",
+ "getset",
+ "semver",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "vfs-contract",
+ "vfs-entry",
+]
+
+[[package]]
 name = "vfs-driver-local-windows"
 version = "0.1.0"
 dependencies = [
  "ah-id",
- "ah-vfs",
  "cap-fs-ext",
  "cap-std",
  "semver",
@@ -2092,6 +2091,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "vfs-contract",
+ "vfs-core",
  "vfs-plugin-grpc",
  "vfs-plugin-grpc-server",
  "vfs-plugin-host",
@@ -2111,9 +2111,9 @@ dependencies = [
 name = "vfs-plugin-codec"
 version = "0.1.0"
 dependencies = [
- "ah-vfs",
  "semver",
  "vfs-contract",
+ "vfs-core",
  "vfs-plugin-protocol",
 ]
 
@@ -2121,12 +2121,12 @@ dependencies = [
 name = "vfs-plugin-grpc"
 version = "0.1.0"
 dependencies = [
- "ah-vfs",
  "tokio",
  "tokio-stream",
  "tonic",
  "url",
  "vfs-contract",
+ "vfs-core",
  "vfs-plugin-codec",
  "vfs-plugin-grpc-wire",
  "vfs-plugin-host",
@@ -2137,7 +2137,7 @@ dependencies = [
 name = "vfs-plugin-grpc-server"
 version = "0.1.0"
 dependencies = [
- "ah-vfs",
+ "ah-id",
  "futures-util",
  "sha2",
  "subtle",
@@ -2145,6 +2145,7 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "vfs-contract",
+ "vfs-core",
  "vfs-plugin-codec",
  "vfs-plugin-grpc-wire",
  "vfs-plugin-protocol",
@@ -2165,9 +2166,9 @@ dependencies = [
 name = "vfs-plugin-host"
 version = "0.1.0"
 dependencies = [
- "ah-vfs",
  "tokio",
  "vfs-contract",
+ "vfs-core",
  "vfs-plugin-codec",
  "vfs-plugin-protocol",
 ]

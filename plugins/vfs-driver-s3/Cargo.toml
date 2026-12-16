@@ -34,7 +34,7 @@ quick-xml = { version = "0.38", features = ["serialize"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 
 [dev-dependencies]
-ah-vfs = { path = "../../crates/ah-vfs", version = "0.1.0", features = ["testing"] }
+vfs-core = { path = "../../crates/vfs-core", version = "0.1.0", features = ["testing"] }
 vfs-plugin-host = { path = "../../crates/vfs-plugin-host", version = "0.1.0" }
 vfs-plugin-wasm = { path = "../../crates/vfs-plugin-wasm", version = "0.1.0" }
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }

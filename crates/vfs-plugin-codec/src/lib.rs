@@ -1,16 +1,16 @@
 //! Checked conversion between portable values and shared VFS domain types.
-use ah_vfs::application::driver_error::{
-    DriverError, InstanceConfigErrorKind, LifecycleError, LifecycleFailure,
-};
-use ah_vfs::application::driver_info::DriverInfo;
-use ah_vfs::application::port::*;
-use ah_vfs::domain::namespace::ChildMountPolicy;
-use ah_vfs::domain::{DriverKey, InstanceId};
 use std::num::NonZeroU32;
 use vfs_contract::{
     BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
 };
 use vfs_contract::{Capabilities, Entry};
+use vfs_core::application::driver_error::{
+    DriverError, InstanceConfigErrorKind, LifecycleError, LifecycleFailure,
+};
+use vfs_core::application::driver_info::DriverInfo;
+use vfs_core::application::port::*;
+use vfs_core::domain::namespace::ChildMountPolicy;
+use vfs_core::domain::{DriverKey, StorageInstanceId};
 use vfs_plugin_protocol as p;
 
 /// A directory binding can expire while the storage session remains live.
@@ -176,7 +176,7 @@ pub fn driver_error(error: p::Failure, instance: Option<&str>) -> DriverError {
         return LifecycleError::new(*failure).into();
     }
     match code {
-        p::FailureCode::InstanceNotFound => match instance.map(InstanceId::parse) {
+        p::FailureCode::InstanceNotFound => match instance.map(StorageInstanceId::parse) {
             Some(Ok(id)) => DriverError::InstanceNotFound(id),
             Some(Err(source)) => protocol_violation_with_source(source),
             None => protocol_violation(),
@@ -258,7 +258,7 @@ pub fn driver_info(d: &p::Description) -> Result<DriverInfo, DriverError> {
     p::negotiate_protocol(d)
         .map_err(|error| LifecycleError::with_source(LifecycleFailure::Unsupported, error))?;
     if let Some(schema) = &d.instance_schema {
-        ah_vfs::application::schema::validate_instance_config_schema(
+        vfs_core::application::schema::validate_instance_config_schema(
             &p::json_object(schema.clone()).map_err(protocol_violation_with_source)?,
         )?;
     }

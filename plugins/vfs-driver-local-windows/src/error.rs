@@ -1,11 +1,11 @@
 //! Local instance configuration failures.
 
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
-use ah_vfs::domain::DriverKeyError;
 use std::{io, path::PathBuf};
 use thiserror::Error;
 use vfs_contract::{BackendFailure, Failure, Rejection};
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::driver_error::{LifecycleError, LifecycleFailure};
+use vfs_core::domain::DriverKeyError;
 
 /// Classify native failures only at the adapter boundary; callers never inspect errno.
 pub(crate) fn io_failure(error: &io::Error) -> Failure {
@@ -18,7 +18,7 @@ pub(crate) fn io_failure(error: &io::Error) -> Failure {
         Some(145) => return Failure::Rejected(Rejection::DirectoryNotEmpty),
         _ => {}
     }
-    ah_vfs::infrastructure::storage_io::io_failure(error)
+    vfs_core::infrastructure::storage_io::io_failure(error)
 }
 
 impl From<WindowsLocalDriverError> for DriverError {

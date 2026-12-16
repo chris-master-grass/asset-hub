@@ -1,11 +1,3 @@
-use ah_vfs::application::dto::*;
-use ah_vfs::application::port::*;
-use ah_vfs::domain::InstanceId;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::operand::{
-    CreateDirectoryMode, CreateDirectoryOperand, RemoveOperand, WriteOperand,
-};
-use ah_vfs::resolve::path::{PathExpr, RootedPath};
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -18,6 +10,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use vfs_contract::RemoveKind;
 use vfs_contract::{Failure, Rejection};
 use vfs_contract::{MutationOutcome, Publication, StorageKind, StoragePath, WriteMode};
+use vfs_core::application::dto::*;
+use vfs_core::application::port::*;
+use vfs_core::domain::StorageInstanceId;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::operand::{
+    CreateDirectoryMode, CreateDirectoryOperand, RemoveOperand, WriteOperand,
+};
+use vfs_core::resolve::path::{PathExpr, RootedPath};
 use vfs_plugin_host::PluginDriver;
 use vfs_plugin_wasm::WasmTransport;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -339,14 +339,14 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     );
     provisioner.test_connection(&config).await?;
     let storage = driver
-        .open(OpenContext::new(InstanceId::parse("fixture")?, config))
+        .open(OpenContext::new(StorageInstanceId::generate(), config))
         .await?;
     assert_eq!(storage.chunk_size().get(), 65536);
     assert!(!driver.info().capabilities().remove());
     let file = StoragePath::try_from("file")?;
     let mut writer = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 file.clone().to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -360,9 +360,9 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     assert_eq!(entry.path(), &file);
     let observed = storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 file.to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -371,7 +371,7 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     assert_eq!(observed.size(), Some(4));
     let mut reader = storage
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 file.clone().to_rooted_expr(),
                 vfs_contract::ReadRange::new(1, Some(2))?,
             ),
@@ -383,22 +383,22 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     assert_eq!(reader.next_chunk().await?, None);
     let directory = storage
         .create_dir(
-            ah_vfs::resolve::operand::CreateDirectoryOperand::new(
+            vfs_core::resolve::operand::CreateDirectoryOperand::new(
                 StoragePath::try_from("empty")?.to_rooted_expr(),
-                ah_vfs::resolve::operand::CreateDirectoryMode::Single,
+                vfs_core::resolve::operand::CreateDirectoryMode::Single,
             ),
             Default::default(),
         )
         .await?;
     assert_eq!(directory.storage_kind(), &StorageKind::directory());
-    let request = ah_vfs::resolve::operand::ListOperand::new(
-        ah_vfs::resolve::operand::ListOperandTarget::Path(StoragePath::root().to_rooted_expr()),
+    let request = vfs_core::resolve::operand::ListOperand::new(
+        vfs_core::resolve::operand::ListOperandTarget::Path(StoragePath::root().to_rooted_expr()),
         vfs_contract::PageSize::new(1)?,
     );
     let page = storage.list_entries(&request, Default::default()).await?;
     assert_eq!(page.entries()[0].path().as_str(), "empty");
-    let continuation = ah_vfs::resolve::operand::ListOperand::new(
-        ah_vfs::resolve::operand::ListOperandTarget::Continue(
+    let continuation = vfs_core::resolve::operand::ListOperand::new(
+        vfs_core::resolve::operand::ListOperandTarget::Continue(
             page.continuation().ok_or("next page")?,
         ),
         Default::default(),
@@ -420,7 +420,7 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
         fixture.replace(path, vec![1; chunk + 4])?;
         let mut stream = storage
             .read_file(
-                ah_vfs::resolve::operand::ReadOperand::new(
+                vfs_core::resolve::operand::ReadOperand::new(
                     StoragePath::try_from(path)?.to_rooted_expr(),
                     vfs_contract::ReadRange::new(1, None)?,
                 ),

@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 vfs-contract.workspace = true
-ah-vfs = { path = "../ah-vfs", version = "0.1.0" }
+vfs-core = { path = "../vfs-core", version = "0.1.0" }
 vfs-plugin-protocol = { path = "../vfs-plugin-protocol", version = "0.1.0" }
 vfs-plugin-codec = { path = "../vfs-plugin-codec", version = "0.1.0" }
 tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }

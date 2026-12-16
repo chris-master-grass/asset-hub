@@ -3,9 +3,7 @@ use vfs_contract::{BackendFailure, ContractViolation, Failure, Rejection};
 mod dns;
 mod grants;
 mod http;
-use ah_vfs::domain::InstanceId;
 
-use ah_vfs::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
 use grants::NetworkPolicy;
 pub use grants::{DirectoryGrant, ExecutionLimits, HostGrants, HttpGrants};
 use std::{
@@ -17,6 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use vfs_core::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
 use vfs_plugin_host::{
     ConnectFuture, OpenFuture, OpenedStorage, SessionTransport, Transport, TransportFactory,
     TransportFuture, convert as c,
@@ -445,7 +444,7 @@ impl InstanceFactory {
                 initialized: None,
                 poisoned: false,
                 faulted: false,
-                generation: InstanceId::generate().as_str().into(),
+                generation: ah_id::UuidV7::new().to_string(),
                 _capacity: capacity,
             })),
             disconnected: Arc::new(AtomicBool::new(false)),

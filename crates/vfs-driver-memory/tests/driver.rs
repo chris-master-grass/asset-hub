@@ -1,12 +1,12 @@
-use ah_vfs::application::driver_error::LifecycleFailure;
+use vfs_core::application::driver_error::LifecycleFailure;
 mod common;
-use ah_vfs::application::dto::{InstanceConfig, InstanceQuery, RemoveInstanceOutcome};
-use ah_vfs::application::port::Driver;
-use ah_vfs::domain::InstanceId;
+use vfs_core::application::dto::{InstanceConfig, InstanceQuery, RemoveInstanceOutcome};
+use vfs_core::application::port::Driver;
+use vfs_core::domain::StorageInstanceId;
 
-use ah_vfs::application::driver_error::DriverError;
 use common::*;
 use std::sync::Arc;
+use vfs_core::application::driver_error::DriverError;
 use vfs_driver_memory::{CapacityUnit, MemoryDriver};
 
 #[tokio::test]
@@ -203,7 +203,7 @@ async fn immutable_capacity_updates_and_missing_or_closed_host_records_are_rejec
         );
     }
     assert!(matches!(
-        registry.open_context(InstanceId::parse("missing")?).await,
+        registry.open_context(StorageInstanceId::generate()).await,
         Err(DriverError::InstanceNotFound(_))
     ));
     pool.close().await;

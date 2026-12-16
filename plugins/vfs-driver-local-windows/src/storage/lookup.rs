@@ -1,9 +1,5 @@
 //! Exact, no-follow observations through Windows file and directory handles.
 use super::{blocking, file_reader::LocalFileReader, file_writer::LocalFileWriter, fs, native};
-use ah_vfs::application::port::{
-    DirectoryBindings, EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader,
-    StorageFileWriter, StorageFuture,
-};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, Metadata, OpenOptions, OpenOptionsExt};
 use std::{
@@ -17,6 +13,10 @@ use vfs_contract::{
     Operation, ReadRequest, Rejection, RemoveRequest, RenameMode, RenameRequest, StatRequest,
     StorageError, StorageKind, StoragePath, WriteRequest,
     adapter::{DirectorySelection, RenameDestination},
+};
+use vfs_core::application::port::{
+    DirectoryBindings, EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader,
+    StorageFileWriter, StorageFuture,
 };
 use windows_sys::Win32::{
     Foundation::INVALID_HANDLE_VALUE,

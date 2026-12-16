@@ -1,13 +1,13 @@
 #![cfg(target_os = "linux")]
-use ah_vfs::application::driver_error::LifecycleFailure;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::path::RootedPath;
+use vfs_core::application::driver_error::LifecycleFailure;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::path::RootedPath;
 mod common;
 
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::dto::{InstanceQuery, RemoveInstanceOutcome};
-use ah_vfs::application::port::Driver;
-use ah_vfs::domain::InstanceId;
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::dto::{InstanceQuery, RemoveInstanceOutcome};
+use vfs_core::application::port::Driver;
+use vfs_core::domain::StorageInstanceId;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::error::Error;
@@ -49,9 +49,9 @@ async fn local_instances_reopen_and_deleted_dirs_fail_to_open() -> TestResult {
         .await?;
     let root = storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 (vfs_contract::StoragePath::root()).to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -76,8 +76,8 @@ async fn local_instances_reopen_and_deleted_dirs_fail_to_open() -> TestResult {
 async fn invalid_instance_rows_are_reported_without_silently_dropping_data() -> TestResult {
     for (id, json) in [
         ("bad id", "{}"),
-        ("valid-id", "{}"),
-        ("valid-id", "not-json"),
+        ("01900000-0000-7000-8000-000000000001", "{}"),
+        ("01900000-0000-7000-8000-000000000001", "not-json"),
     ] {
         let pool = common::pool().await?;
         let driver = LinuxLocalDriver::new()?;
@@ -88,7 +88,7 @@ async fn invalid_instance_rows_are_reported_without_silently_dropping_data() -> 
             .execute(&pool)
             .await?;
         assert!(
-            matches!(registry.list(InstanceQuery::default()).await, Err(DriverError::Lifecycle(error)) if error.failure() == ah_vfs::application::driver_error::LifecycleFailure::InvalidRecord)
+            matches!(registry.list(InstanceQuery::default()).await, Err(DriverError::Lifecycle(error)) if error.failure() == vfs_core::application::driver_error::LifecycleFailure::InvalidRecord)
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM vfs_instance_records")
@@ -110,7 +110,7 @@ async fn missing_instance_and_invalid_sources_return_errors_without_persisting()
         .await?;
     let driver = LinuxLocalDriver::new()?;
     let registry = common::registry(&driver, pool.clone()).await?;
-    let id = InstanceId::parse("missing")?;
+    let id = StorageInstanceId::generate();
     assert!(matches!(
         registry.open_context(id.clone()).await,
         Err(DriverError::InstanceNotFound(_))

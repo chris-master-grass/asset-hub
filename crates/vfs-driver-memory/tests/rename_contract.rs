@@ -1,7 +1,7 @@
 mod common;
 
-use ah_vfs::{application::port::Driver, testing::assert_same_path_rename_contract};
 use common::TestResult;
+use vfs_core::{application::port::Driver, testing::assert_same_path_rename_contract};
 use vfs_driver_memory::{CapacityUnit, MemoryDriver};
 
 #[tokio::test]

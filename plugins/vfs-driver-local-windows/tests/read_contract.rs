@@ -1,8 +1,8 @@
 #![cfg(target_os = "windows")]
 mod common;
 
-use ah_vfs::application::port::Driver;
-use ah_vfs::testing::{assert_range_read_contract, assert_stat_binding_contract};
+use vfs_core::application::port::Driver;
+use vfs_core::testing::{assert_range_read_contract, assert_stat_binding_contract};
 use vfs_driver_local_windows::WindowsLocalDriver;
 
 #[tokio::test]

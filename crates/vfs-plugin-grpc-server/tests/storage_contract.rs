@@ -1,17 +1,3 @@
-use ah_vfs::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
-use ah_vfs::application::{driver_info::DriverInfo, port::*};
-use ah_vfs::domain::InstanceId;
-use ah_vfs::resolve::LookupContext;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::{
-    ResolveFailure,
-    operand::{
-        CreateDirectoryMode, CreateDirectoryOperand, ListOperand, ReadOperand, RemoveOperand,
-        RenameOperand, StatOperand, WriteOperand,
-    },
-    path::PathExpr,
-    policy::{IntermediateSymlinks, SymlinkAction},
-};
 use hyper_util::rt::TokioIo;
 use std::{error::Error, future::ready, io, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
@@ -22,6 +8,20 @@ use tonic::{
 };
 use vfs_contract as d;
 use vfs_contract::StoragePathExt;
+use vfs_core::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
+use vfs_core::application::{driver_info::DriverInfo, port::*};
+use vfs_core::domain::StorageInstanceId;
+use vfs_core::resolve::LookupContext;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::{
+    ResolveFailure,
+    operand::{
+        CreateDirectoryMode, CreateDirectoryOperand, ListOperand, ReadOperand, RemoveOperand,
+        RenameOperand, StatOperand, WriteOperand,
+    },
+    path::PathExpr,
+    policy::{IntermediateSymlinks, SymlinkAction},
+};
 use vfs_driver_memory::{Capacity, CapacityUnit, MemoryDriver, MemoryStorage};
 use vfs_plugin_grpc_server::dispatch::Dispatcher;
 use vfs_plugin_protocol as p;
@@ -144,7 +144,7 @@ impl Fixture {
             self.channel.clone(),
             &self.generation,
             p::Open {
-                id: "fixture".into(),
+                id: "01900000-0000-7000-8000-000000000001".into(),
                 config: Some(Default::default()),
             },
         )
@@ -157,7 +157,7 @@ impl Fixture {
         driver.initialize(Default::default()).await?;
         let storage = driver
             .open(OpenContext::new(
-                InstanceId::parse("fixture")?,
+                StorageInstanceId::parse("01900000-0000-7000-8000-000000000001")?,
                 Default::default(),
             ))
             .await?;
@@ -686,13 +686,13 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
     formal
         .mkdir(
             "/docs/sub",
-            ah_vfs::resolve::operand::CreateDirectoryMode::Recursive,
+            vfs_core::resolve::operand::CreateDirectoryMode::Recursive,
         )
         .await?;
 
-    use ah_vfs::resolve::operand::CreateDirectoryMode::Recursive;
-    let request = ah_vfs::resolve::operand::CreateDirectoryOperand::new(
-        ah_vfs::resolve::path::PathExpr::parse("first/../sibling/")?,
+    use vfs_core::resolve::operand::CreateDirectoryMode::Recursive;
+    let request = vfs_core::resolve::operand::CreateDirectoryOperand::new(
+        vfs_core::resolve::path::PathExpr::parse("first/../sibling/")?,
         Recursive,
     );
     let reply = formal
@@ -719,8 +719,8 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
         &d::StorageKind::directory()
     );
 
-    let request = ah_vfs::resolve::operand::CreateDirectoryOperand::new(
-        ah_vfs::resolve::path::PathExpr::parse("alias/child")?,
+    let request = vfs_core::resolve::operand::CreateDirectoryOperand::new(
+        vfs_core::resolve::path::PathExpr::parse("alias/child")?,
         Recursive,
     );
     formal_failure(
@@ -961,10 +961,10 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
 
 #[tokio::test]
 async fn formal_remove_and_rename_share_bindings_and_apply_the_destination_matrix() -> TestResult {
-    use ah_vfs::resolve::{
+    use d::{RemoveKind, RenameMode};
+    use vfs_core::resolve::{
         operand::CreateDirectoryMode::Recursive, policy::IntermediateSymlinks::FollowWithinInstance,
     };
-    use d::{RemoveKind, RenameMode};
     let fixture = Fixture::new(64).await?;
     let mut formal = fixture.formal_session().await?;
     formal.mkdir("/docs/source/child", Recursive).await?;
@@ -975,9 +975,9 @@ async fn formal_remove_and_rename_share_bindings_and_apply_the_destination_matri
     formal.commit().await?;
     let base = d::StoragePath::try_from("docs")?;
     let rename = |source: &str, destination: &str, mode| -> TestResult<Call> {
-        let request = ah_vfs::resolve::operand::RenameOperand::new(
-            ah_vfs::resolve::path::PathExpr::parse(source)?,
-            ah_vfs::resolve::path::PathExpr::parse(destination)?,
+        let request = vfs_core::resolve::operand::RenameOperand::new(
+            vfs_core::resolve::path::PathExpr::parse(source)?,
+            vfs_core::resolve::path::PathExpr::parse(destination)?,
             mode,
         )?;
         Ok(Call::Rename(
@@ -1076,8 +1076,8 @@ async fn formal_remove_and_rename_share_bindings_and_apply_the_destination_matri
         .await?;
     assert!(matches!(reply.result, Some(p::Value::Entry(_))));
     let remove = |path: &str, kind| -> TestResult<Call> {
-        let request = ah_vfs::resolve::operand::RemoveOperand::new(
-            ah_vfs::resolve::path::PathExpr::parse(path)?,
+        let request = vfs_core::resolve::operand::RemoveOperand::new(
+            vfs_core::resolve::path::PathExpr::parse(path)?,
             kind,
         )?;
         Ok(Call::Remove(
@@ -1153,7 +1153,7 @@ impl Storage for RepeatsFirstPage {
 
 #[tokio::test]
 async fn grpc_rejects_a_first_page_returned_for_a_continuation() -> TestResult {
-    use ah_vfs::resolve::operand::ListOperandTarget;
+    use vfs_core::resolve::operand::ListOperandTarget;
 
     let fixture = Fixture::with_storage(64, |storage| Arc::new(RepeatsFirstPage(storage))).await?;
     let mut listing = fixture.formal_session().await?;
@@ -1188,14 +1188,14 @@ async fn listing_checks_separate_binding_and_rejects_replaced_directory() -> Tes
         listing
             .mkdir(
                 path,
-                ah_vfs::resolve::operand::CreateDirectoryMode::Recursive,
+                vfs_core::resolve::operand::CreateDirectoryMode::Recursive,
             )
             .await?;
     }
-    let request = ah_vfs::resolve::operand::ListOperand::new(
-        ah_vfs::resolve::operand::ListOperandTarget::Path(ah_vfs::resolve::path::PathExpr::parse(
-            "alias/",
-        )?),
+    let request = vfs_core::resolve::operand::ListOperand::new(
+        vfs_core::resolve::operand::ListOperandTarget::Path(
+            vfs_core::resolve::path::PathExpr::parse("alias/")?,
+        ),
         d::PageSize::new(1)?,
     );
     let selection = select_listing(&mut listing, &request).await?;
@@ -1233,8 +1233,10 @@ async fn listing_checks_separate_binding_and_rejects_replaced_directory() -> Tes
         p::decode_page(&bound, wire.clone(), &duplicate),
         Err(d::ContractViolation::InvalidPage)
     );
-    let larger =
-        ah_vfs::resolve::operand::ListOperand::new(request.target().clone(), d::PageSize::new(2)?);
+    let larger = vfs_core::resolve::operand::ListOperand::new(
+        request.target().clone(),
+        d::PageSize::new(2)?,
+    );
     assert_eq!(
         p::decode_page(&larger.bind_selection(selection.clone())?, wire, &duplicate),
         Err(d::ContractViolation::InvalidPage)
@@ -1244,11 +1246,11 @@ async fn listing_checks_separate_binding_and_rejects_replaced_directory() -> Tes
     listing
         .mkdir(
             "docs/middle",
-            ah_vfs::resolve::operand::CreateDirectoryMode::Single,
+            vfs_core::resolve::operand::CreateDirectoryMode::Single,
         )
         .await?;
-    let continuation = ah_vfs::resolve::operand::ListOperand::new(
-        ah_vfs::resolve::operand::ListOperandTarget::Continue(
+    let continuation = vfs_core::resolve::operand::ListOperand::new(
+        vfs_core::resolve::operand::ListOperandTarget::Continue(
             first.continuation().ok_or("first cursor")?,
         ),
         request.size(),
@@ -1272,7 +1274,7 @@ async fn listing_checks_separate_binding_and_rejects_replaced_directory() -> Tes
     listing
         .mkdir(
             "/docs",
-            ah_vfs::resolve::operand::CreateDirectoryMode::Single,
+            vfs_core::resolve::operand::CreateDirectoryMode::Single,
         )
         .await?;
     formal_failure(
@@ -1334,7 +1336,7 @@ async fn staging_releases_resources_and_commit_revalidates_slot_and_parent() -> 
     formal
         .mkdir(
             "parent",
-            ah_vfs::resolve::operand::CreateDirectoryMode::Single,
+            vfs_core::resolve::operand::CreateDirectoryMode::Single,
         )
         .await?;
     first.begin("parent/child", d::WriteMode::CreateNew).await?;
@@ -1345,7 +1347,7 @@ async fn staging_releases_resources_and_commit_revalidates_slot_and_parent() -> 
     formal
         .mkdir(
             "parent",
-            ah_vfs::resolve::operand::CreateDirectoryMode::Single,
+            vfs_core::resolve::operand::CreateDirectoryMode::Single,
         )
         .await?;
     formal_failure(
@@ -1391,7 +1393,7 @@ async fn staging_releases_resources_and_commit_revalidates_slot_and_parent() -> 
         formal
             .call(mkdir(
                 "created/../file/child",
-                ah_vfs::resolve::operand::CreateDirectoryMode::Recursive,
+                vfs_core::resolve::operand::CreateDirectoryMode::Recursive,
             )?)
             .await?,
         d::Operation::CreateDirectory,

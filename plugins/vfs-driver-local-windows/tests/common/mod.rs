@@ -1,9 +1,9 @@
 #![cfg(target_os = "windows")]
 #![allow(dead_code)]
 
-use ah_vfs::application::driver_error::{DriverError, InstanceConfigErrorKind};
-use ah_vfs::application::dto::InstanceConfig;
 use std::path::Path;
+use vfs_core::application::driver_error::{DriverError, InstanceConfigErrorKind};
+use vfs_core::application::dto::InstanceConfig;
 
 pub async fn pool() -> Result<sqlx::SqlitePool, Box<dyn std::error::Error>> {
     Ok(sqlx::sqlite::SqlitePoolOptions::new()
@@ -19,21 +19,21 @@ pub fn local_config(root: &Path) -> Result<InstanceConfig, DriverError> {
             field: "root_path".into(),
             kind: InstanceConfigErrorKind::InvalidValue,
         })?;
-    Ok(ah_vfs::application::dto::InstanceConfig::from([(
+    Ok(vfs_core::application::dto::InstanceConfig::from([(
         "root_path".into(),
         root.into(),
     )]))
 }
 
 pub async fn registry(
-    driver: &dyn ah_vfs::application::port::Driver,
+    driver: &dyn vfs_core::application::port::Driver,
     pool: sqlx::SqlitePool,
 ) -> Result<
-    ah_vfs::application::host_instance_registry::HostInstanceRegistry,
+    vfs_core::application::host_instance_registry::HostInstanceRegistry,
     Box<dyn std::error::Error>,
 > {
     let provisioner = driver.provisioner();
-    Ok(ah_vfs::application::host_instance_registry::HostInstanceRegistry::new(
+    Ok(vfs_core::application::host_instance_registry::HostInstanceRegistry::new(
         driver.info(), provisioner,
-        std::sync::Arc::new(ah_vfs::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(pool).await?), None))
+        std::sync::Arc::new(vfs_core::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(pool).await?), None))
 }

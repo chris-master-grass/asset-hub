@@ -1,18 +1,18 @@
-use ah_vfs::{
+use std::sync::Arc;
+use vfs_core::{
     application::{dto::InstanceConfig, port::DriverFuture},
-    domain::InstanceId,
+    domain::StorageInstanceId,
     testing::{RegistryFixture, assert_registry_contract},
 };
-use std::sync::Arc;
 mod common;
 
 struct Fixture {
-    registry: Arc<ah_vfs::application::host_instance_registry::HostInstanceRegistry>,
+    registry: Arc<vfs_core::application::host_instance_registry::HostInstanceRegistry>,
     pool: sqlx::SqlitePool,
 }
 
 impl RegistryFixture for Fixture {
-    fn registry(&self) -> Arc<ah_vfs::application::host_instance_registry::HostInstanceRegistry> {
+    fn registry(&self) -> Arc<vfs_core::application::host_instance_registry::HostInstanceRegistry> {
         self.registry.clone()
     }
     fn config(&self) -> InstanceConfig {
@@ -27,13 +27,13 @@ impl RegistryFixture for Fixture {
             Ok(())
         })
     }
-    fn corrupt(&self, id: InstanceId) -> DriverFuture<'_, ()> {
+    fn corrupt(&self, id: StorageInstanceId) -> DriverFuture<'_, ()> {
         Box::pin(async move {
             sqlx::query("UPDATE vfs_instance_records SET config_json = '{}' WHERE instance_id = ?")
                 .bind(id.as_str())
                 .execute(&self.pool)
                 .await
-                .map_err(ah_vfs::infrastructure::sqlite_error::database_error)?;
+                .map_err(vfs_core::infrastructure::sqlite_error::database_error)?;
             Ok(())
         })
     }

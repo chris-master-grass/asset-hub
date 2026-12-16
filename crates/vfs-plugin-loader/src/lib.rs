@@ -20,16 +20,16 @@
 mod config;
 pub use config::{GrpcTls, PluginConfig, PluginSource, PluginSpec, VfsConfig};
 
-use ah_vfs::application::driver_catalog::DriverCatalog;
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::error::DriverCatalogError;
-use ah_vfs::application::port::Driver;
-use ah_vfs::domain::DriverKey;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
 use thiserror::Error;
+use vfs_core::application::driver_catalog::DriverCatalog;
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::error::DriverCatalogError;
+use vfs_core::application::port::Driver;
+use vfs_core::domain::DriverKey;
 use vfs_plugin_grpc::{Certificate, ClientTlsConfig, GrpcTransport, Identity};
 use vfs_plugin_host::{PluginDriver, TransportFactory};
 use vfs_plugin_wasm::WasmTransport;

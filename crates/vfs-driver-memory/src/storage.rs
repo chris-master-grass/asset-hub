@@ -1,5 +1,4 @@
 use crate::Capacity;
-use ah_vfs::application::port::{OperationLookup, Storage, StorageFuture};
 use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
@@ -17,6 +16,7 @@ use vfs_contract::{
     adapter::{BoundListRequest, DirectorySelection},
 };
 use vfs_contract::{Entry, StorageKind, StoragePath};
+use vfs_core::application::port::{OperationLookup, Storage, StorageFuture};
 
 pub(crate) mod contract;
 mod file_reader;

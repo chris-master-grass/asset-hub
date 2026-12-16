@@ -1,12 +1,12 @@
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::driver_error::LifecycleFailure;
-use ah_vfs::application::port::*;
-use ah_vfs::domain::InstanceId;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::path::RootedPath;
 use std::{future::poll_fn, sync::Arc, task::Poll, time::Duration};
 use vfs_contract::{BackendFailure, Failure, Operation, Rejection, StorageError};
 use vfs_contract::{Entry, StoragePath};
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::driver_error::LifecycleFailure;
+use vfs_core::application::port::*;
+use vfs_core::domain::StorageInstanceId;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::path::RootedPath;
 use vfs_plugin_host::{PluginDriver, Transport, TransportFactory};
 use vfs_plugin_protocol::{self as p, Operation as Op, Value};
 use vfs_plugin_wasm::WasmTransport;
@@ -192,9 +192,12 @@ async fn driver(factory: Arc<WasmTransport>) -> Result<PluginDriver> {
         .await?;
     Ok(driver)
 }
-async fn open(driver: &PluginDriver, id: &str) -> Result<Arc<dyn Storage>> {
+async fn open(driver: &PluginDriver) -> Result<Arc<dyn Storage>> {
     Ok(driver
-        .open(OpenContext::new(InstanceId::parse(id)?, Default::default()))
+        .open(OpenContext::new(
+            StorageInstanceId::generate(),
+            Default::default(),
+        ))
         .await?)
 }
 async fn stat(storage: &dyn Storage, path: &str) -> std::result::Result<Entry, StorageError> {
@@ -207,9 +210,9 @@ async fn stat(storage: &dyn Storage, path: &str) -> std::result::Result<Entry, S
     })?;
     storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 path.to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -252,16 +255,14 @@ async fn control_trap_uses_a_new_factory_instance_and_reinitializes_settings() -
     initialize(fresh.as_ref(), &fresh_generation).await?;
     probe(fresh.as_ref(), &fresh_generation).await?;
     let driver = driver(factory).await?;
-    let retained = open(&driver, "retained").await?;
+    let retained = open(&driver).await?;
     let provisioner = driver.provisioner();
     assert!(provisioner.prepare(Default::default()).await.is_err());
     assert!(!retained.is_stale());
     assert_eq!(stat(retained.as_ref(), "file").await?.size(), Some(1));
     provisioner.test_connection(&Default::default()).await?;
     assert_eq!(
-        stat(open(&driver, "recovered").await?.as_ref(), "file")
-            .await?
-            .size(),
+        stat(open(&driver).await?.as_ref(), "file").await?.size(),
         Some(1)
     );
     Ok(())
@@ -270,11 +271,11 @@ async fn control_trap_uses_a_new_factory_instance_and_reinitializes_settings() -
 #[tokio::test(start_paused = true)]
 async fn storage_timeout_is_local_and_other_stores_make_progress_concurrently() -> Result {
     let driver = driver(factory("i32.const 16", INITIALIZE, STAT, "i32.const 48").await?).await?;
-    let stalled = open(&driver, "stalled").await?;
-    let healthy = open(&driver, "healthy").await?;
+    let stalled = open(&driver).await?;
+    let healthy = open(&driver).await?;
     let mut old_reader = stalled
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),
@@ -288,7 +289,7 @@ async fn storage_timeout_is_local_and_other_stores_make_progress_concurrently() 
     })
     .await;
     assert_eq!(stat(healthy.as_ref(), "file").await?.size(), Some(1));
-    let third = open(&driver, "third").await?;
+    let third = open(&driver).await?;
     assert_eq!(stat(third.as_ref(), "file").await?.size(), Some(1));
     assert!(!healthy.is_stale());
     assert!(!stalled.is_stale());
@@ -309,7 +310,7 @@ async fn storage_timeout_is_local_and_other_stores_make_progress_concurrently() 
         Failure::Backend(BackendFailure::Stale)
     );
     assert_eq!(stat(healthy.as_ref(), "file").await?.size(), Some(1));
-    let reopened = open(&driver, "stalled").await?;
+    let reopened = open(&driver).await?;
     assert_eq!(stat(reopened.as_ref(), "file").await?.size(), Some(1));
     assert!(stalled.is_stale());
     Ok(())
@@ -318,8 +319,8 @@ async fn storage_timeout_is_local_and_other_stores_make_progress_concurrently() 
 #[tokio::test]
 async fn traps_and_cancellation_retire_only_the_owning_store() -> Result {
     let driver = driver(factory("i32.const 16", INITIALIZE, STAT, "i32.const 48").await?).await?;
-    let trapped = open(&driver, "trapped").await?;
-    let healthy = open(&driver, "healthy").await?;
+    let trapped = open(&driver).await?;
+    let healthy = open(&driver).await?;
     assert_eq!(
         stat(trapped.as_ref(), "trap")
             .await
@@ -330,7 +331,7 @@ async fn traps_and_cancellation_retire_only_the_owning_store() -> Result {
     );
     assert!(trapped.is_stale());
     assert!(!healthy.is_stale());
-    let cancelled = open(&driver, "cancelled").await?;
+    let cancelled = open(&driver).await?;
     let mut call = Box::pin(stat(cancelled.as_ref(), "hang"));
     poll_fn(|cx| {
         assert!(call.as_mut().poll(cx).is_pending());
@@ -342,9 +343,7 @@ async fn traps_and_cancellation_retire_only_the_owning_store() -> Result {
     assert!(!healthy.is_stale());
     assert_eq!(stat(healthy.as_ref(), "file").await?.size(), Some(1));
     assert_eq!(
-        stat(open(&driver, "trapped").await?.as_ref(), "file")
-            .await?
-            .size(),
+        stat(open(&driver).await?.as_ref(), "file").await?.size(),
         Some(1)
     );
     Ok(())
@@ -353,11 +352,11 @@ async fn traps_and_cancellation_retire_only_the_owning_store() -> Result {
 #[tokio::test]
 async fn uncertain_commit_is_terminal_and_does_not_poison_other_storages() -> Result {
     let driver = driver(factory("i32.const 16", INITIALIZE, STAT, "unreachable").await?).await?;
-    let storage = open(&driver, "writer").await?;
-    let healthy = open(&driver, "healthy").await?;
+    let storage = open(&driver).await?;
+    let healthy = open(&driver).await?;
     let mut writer = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -385,14 +384,12 @@ async fn poisoned_stores_release_capacity_even_when_stale_proxies_are_retained()
     let driver = driver(factory("i32.const 16", INITIALIZE, STAT, "i32.const 48").await?).await?;
     let mut retained = vec![];
     for _ in 0..20 {
-        let storage = open(&driver, "faulted").await?;
+        let storage = open(&driver).await?;
         assert!(stat(storage.as_ref(), "trap").await.is_err());
         retained.push(storage);
     }
     assert_eq!(
-        stat(open(&driver, "fresh").await?.as_ref(), "file")
-            .await?
-            .size(),
+        stat(open(&driver).await?.as_ref(), "file").await?.size(),
         Some(1)
     );
     assert!(retained.iter().all(|storage| storage.is_stale()));
@@ -404,11 +401,11 @@ async fn live_store_capacity_is_bounded_and_returned_when_storage_is_dropped() -
     let driver = driver(factory("i32.const 16", INITIALIZE, STAT, "i32.const 48").await?).await?;
     let mut retained = vec![];
     for _ in 0..vfs_plugin_wasm::ExecutionLimits::default().storage_instances {
-        retained.push(open(&driver, "retained").await?);
+        retained.push(open(&driver).await?);
     }
     let error = driver
         .open(OpenContext::new(
-            InstanceId::parse("excess")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await
@@ -416,7 +413,7 @@ async fn live_store_capacity_is_bounded_and_returned_when_storage_is_dropped() -
         .ok_or("capacity")?;
     assert_eq!(kind(error)?, LifecycleFailure::CapacityExceeded);
     retained.pop();
-    let replacement_id = InstanceId::parse("replacement")?;
+    let replacement_id = StorageInstanceId::generate();
     let replacement = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             match driver
@@ -529,10 +526,11 @@ async fn failed_storage_open_does_not_replace_a_healthy_control_instance() -> Re
     });
     let driver = PluginDriver::connect(factory.clone()).await?;
     driver.initialize(Default::default()).await?;
-    let healthy = open(&driver, "healthy").await?;
+    let healthy = open(&driver).await?;
     let error = driver
         .open(OpenContext::new(
-            InstanceId::parse("bad")?,
+            // The fixture traps on a leading ASCII b.
+            StorageInstanceId::parse("b1900000-0000-7000-8000-000000000001")?,
             Default::default(),
         ))
         .await
@@ -547,9 +545,7 @@ async fn failed_storage_open_does_not_replace_a_healthy_control_instance() -> Re
     );
     assert_eq!(stat(healthy.as_ref(), "file").await?.size(), Some(1));
     assert_eq!(
-        stat(open(&driver, "fresh").await?.as_ref(), "file")
-            .await?
-            .size(),
+        stat(open(&driver).await?.as_ref(), "file").await?.size(),
         Some(1)
     );
     assert!(!healthy.is_stale());
@@ -558,12 +554,12 @@ async fn failed_storage_open_does_not_replace_a_healthy_control_instance() -> Re
 #[tokio::test]
 async fn storage_and_reader_keep_the_compiled_factory_alive_after_driver_drop() -> Result {
     let driver = driver(factory("i32.const 16", INITIALIZE, STAT, "i32.const 48").await?).await?;
-    let storage = open(&driver, "retained").await?;
+    let storage = open(&driver).await?;
     drop(driver);
     assert_eq!(stat(storage.as_ref(), "file").await?.size(), Some(1));
     let mut reader = storage
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),

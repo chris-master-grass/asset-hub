@@ -1,9 +1,9 @@
-use ah_vfs::application::driver_error::{DriverError, InstanceConfigErrorKind};
-use ah_vfs::domain::InstanceId;
 use std::error::Error;
 use vfs_contract::{
     BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
 };
+use vfs_core::application::driver_error::{DriverError, InstanceConfigErrorKind};
+use vfs_core::domain::StorageInstanceId;
 use vfs_plugin_codec::{driver_error, failure};
 use vfs_plugin_protocol as p;
 
@@ -41,7 +41,7 @@ fn known_config_error_categories_and_fields_survive_wire_round_trips() -> Result
 
 #[test]
 fn known_driver_failures_keep_their_categories_without_backend_diagnostics() -> Result {
-    let id = InstanceId::generate();
+    let id = StorageInstanceId::generate();
     let decoded = round_trip(DriverError::InstanceNotFound(id.clone()), Some(id.as_str()))?;
     assert!(matches!(decoded, DriverError::InstanceNotFound(actual) if actual == id));
 
@@ -150,11 +150,11 @@ fn configuration_objects_are_classified_by_direction_and_keep_the_codec_cause() 
     for (error, kind) in [
         (
             vfs_plugin_codec::request_object(Some(malformed.clone())).err(),
-            ah_vfs::application::driver_error::LifecycleFailure::InvalidRequest,
+            vfs_core::application::driver_error::LifecycleFailure::InvalidRequest,
         ),
         (
             vfs_plugin_codec::response_object(Some(malformed)).err(),
-            ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration,
+            vfs_core::application::driver_error::LifecycleFailure::InvalidDeclaration,
         ),
     ] {
         let error = error.ok_or("invalid object accepted")?;
@@ -172,7 +172,7 @@ fn configuration_objects_are_classified_by_direction_and_keep_the_codec_cause() 
 
 #[test]
 fn malformed_instance_failure_keeps_the_id_validation_cause() -> Result {
-    use ah_vfs::domain::InstanceIdError;
+    use vfs_core::domain::StorageInstanceIdError;
     let error = driver_error(
         p::Failure::new(p::FailureCode::InstanceNotFound),
         Some("bad id"),
@@ -180,12 +180,12 @@ fn malformed_instance_failure_keeps_the_id_validation_cause() -> Result {
     let storage = error.lifecycle_error().ok_or("storage error")?;
     assert_eq!(
         storage.failure(),
-        ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
+        vfs_core::application::driver_error::LifecycleFailure::InvalidDeclaration
     );
     assert!(
         storage
             .source()
-            .and_then(|e| e.downcast_ref::<InstanceIdError>())
+            .and_then(|e| e.downcast_ref::<StorageInstanceIdError>())
             .is_some()
     );
     Ok(())
@@ -273,7 +273,7 @@ fn unknown_failure_tags_and_read_mutation_outcomes_are_rejected() -> Result {
         assert!(error.storage_error().is_none());
         assert_eq!(
             error.lifecycle_error().ok_or("protocol failure")?.failure(),
-            ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
+            vfs_core::application::driver_error::LifecycleFailure::InvalidDeclaration
         );
     }
     Ok(())

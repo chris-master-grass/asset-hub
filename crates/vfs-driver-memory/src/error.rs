@@ -1,7 +1,7 @@
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
-use ah_vfs::domain::DriverKeyError;
 use thiserror::Error;
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::driver_error::{LifecycleError, LifecycleFailure};
+use vfs_core::domain::DriverKeyError;
 
 #[derive(Debug, Error)]
 pub enum MemoryDriverError {

@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 mod common;
 
-use ah_vfs::{application::port::Driver, testing::assert_pagination_contract};
+use vfs_core::{application::port::Driver, testing::assert_pagination_contract};
 use vfs_driver_local_linux::LinuxLocalDriver;
 
 #[tokio::test]

@@ -1,12 +1,12 @@
 //! Staged Windows writes, published by handle and disposed by handle on abort.
 use super::{TEMP_PREFIX, blocking, fs, lookup, native};
-use ah_vfs::application::port::{StorageFileWriter, StorageFuture};
 use cap_std::fs::{Dir, File, OpenOptions, OpenOptionsExt};
 use std::io::Write;
 use vfs_contract::StoragePathExt;
 use vfs_contract::{BackendFailure, Failure, MutationOutcome, Operation, Rejection, StorageError};
 use vfs_contract::{Entry, StoragePath};
 use vfs_contract::{WriteMode, WriteRequest};
+use vfs_core::application::port::{StorageFileWriter, StorageFuture};
 use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES};
 
 #[derive(ah_id::Id)]

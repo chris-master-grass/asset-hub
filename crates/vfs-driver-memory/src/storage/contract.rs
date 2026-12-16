@@ -4,10 +4,6 @@ use super::{
     file_reader::MemoryFileReader, file_writer::MemoryFileWriter,
 };
 use crate::Capacity;
-use ah_vfs::application::port::{
-    EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader, StorageFileWriter,
-    StorageFuture,
-};
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry as MapEntry},
     sync::{Arc, MutexGuard},
@@ -17,6 +13,10 @@ use vfs_contract::adapter::{
     BoundListRequest, DirectoryIdentity, DirectorySelection, RenameDestination,
 };
 use vfs_contract::*;
+use vfs_core::application::port::{
+    EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader, StorageFileWriter,
+    StorageFuture,
+};
 
 type Nodes = BTreeMap<String, MemoryEntry>;
 
@@ -164,7 +164,7 @@ fn rename(
     Ok(result)
 }
 
-fn rejected(op: Operation, cause: impl Into<ah_vfs::resolve::ResolveFailure>) -> StorageError {
+fn rejected(op: Operation, cause: impl Into<vfs_core::resolve::ResolveFailure>) -> StorageError {
     cause.into().without_effects(op)
 }
 fn stale(op: Operation) -> StorageError {

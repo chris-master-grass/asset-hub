@@ -1,11 +1,3 @@
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::port::*;
-use ah_vfs::domain::InstanceId;
-use ah_vfs::resolve::LookupContext;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::operand::{ListOperand, ListOperandTarget, RenameOperand};
-use ah_vfs::resolve::path::PathExpr;
-use ah_vfs::resolve::path::RootedPath;
 use std::{
     num::NonZeroUsize,
     sync::{
@@ -17,6 +9,14 @@ use std::{
 use vfs_contract::Capabilities;
 use vfs_contract::{BackendFailure, ContractViolation, Failure, Operation};
 use vfs_contract::{Entry, StorageKind, StoragePath};
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::port::*;
+use vfs_core::domain::StorageInstanceId;
+use vfs_core::resolve::LookupContext;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::operand::{ListOperand, ListOperandTarget, RenameOperand};
+use vfs_core::resolve::path::PathExpr;
+use vfs_core::resolve::path::RootedPath;
 use vfs_plugin_host::{
     OpenFuture, OpenedStorage, PluginDriver, SessionTransport, Transport, TransportFuture, convert,
 };
@@ -244,7 +244,7 @@ async fn incompatible_versions_and_false_capabilities_are_rejected() -> Result {
             .lifecycle_error()
             .ok_or("category")?
             .failure(),
-        ah_vfs::application::driver_error::LifecycleFailure::Unsupported
+        vfs_core::application::driver_error::LifecycleFailure::Unsupported
     );
     let error = peer(Fault::Capabilities)
         .await
@@ -253,7 +253,7 @@ async fn incompatible_versions_and_false_capabilities_are_rejected() -> Result {
     let error = error.downcast_ref::<DriverError>().ok_or("driver error")?;
     assert_eq!(
         error.lifecycle_error().ok_or("category")?.failure(),
-        ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
+        vfs_core::application::driver_error::LifecycleFailure::InvalidDeclaration
     );
     Ok(())
 }
@@ -263,7 +263,7 @@ async fn forged_rename_response_leaves_the_outcome_unknown_without_replay() -> R
     let (driver, peer) = peer(Fault::Rename).await?;
     let storage = driver
         .open(OpenContext::new(
-            InstanceId::parse("instance")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?;
@@ -292,13 +292,13 @@ async fn malformed_commit_response_is_unknown_and_is_never_replayed() -> Result 
     let (driver, peer) = peer(Fault::Commit).await?;
     let storage = driver
         .open(OpenContext::new(
-            InstanceId::parse("instance")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?;
     let mut writer = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -326,13 +326,13 @@ async fn empty_non_eof_chunks_close_the_read_session() -> Result {
     let (driver, _) = peer(Fault::Reader).await?;
     let storage = driver
         .open(OpenContext::new(
-            InstanceId::parse("instance")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?;
     let mut reader = storage
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),
@@ -385,7 +385,7 @@ fn timestamps_and_unknown_error_codes_preserve_boundary_semantics() -> Result {
             .lifecycle_error()
             .ok_or("unknown status accepted")?
             .failure(),
-        ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
+        vfs_core::application::driver_error::LifecycleFailure::InvalidDeclaration
     );
     assert!(convert::decode_capabilities(&[p::Capability::PermissionsWrite as i32]).is_err());
     assert!(convert::decode_capabilities(&[i32::MAX]).is_err());
@@ -403,12 +403,12 @@ async fn invalid_attribute_replies_are_distinct_from_backend_name_errors() -> Re
     let (driver, _) = peer(Fault::Attributes(vec![])).await?;
     let storage = driver
         .open(OpenContext::new(
-            InstanceId::parse("instance")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?;
     let caps = storage.capabilities();
-    let error = ah_vfs::resolve::attribute(
+    let error = vfs_core::resolve::attribute(
         storage.as_ref(),
         PathExpr::parse("/")?,
         Default::default(),
@@ -447,11 +447,11 @@ async fn invalid_attribute_replies_are_distinct_from_backend_name_errors() -> Re
         let (driver, _) = peer(Fault::Attributes(packed.to_vec())).await?;
         let storage = driver
             .open(OpenContext::new(
-                InstanceId::parse("instance")?,
+                StorageInstanceId::generate(),
                 Default::default(),
             ))
             .await?;
-        let error = ah_vfs::resolve::attribute(
+        let error = vfs_core::resolve::attribute(
             storage.as_ref(),
             PathExpr::parse("/entry")?,
             Default::default(),
@@ -474,7 +474,7 @@ async fn remote_selection_must_match_the_observed_directory() -> Result {
     let (driver, _) = peer(Fault::DirectorySelection).await?;
     let storage = driver
         .open(OpenContext::new(
-            InstanceId::parse("fixture")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?;
@@ -502,7 +502,7 @@ async fn an_empty_remote_page_cannot_attest_its_own_directory() -> Result {
         let (driver, _) = peer(Fault::DirectoryPage { wrong_address }).await?;
         let storage = driver
             .open(OpenContext::new(
-                InstanceId::parse("fixture")?,
+                StorageInstanceId::generate(),
                 Default::default(),
             ))
             .await?;
@@ -545,7 +545,7 @@ async fn driver_declarations_bound_the_kinds_of_remote_observations() -> Result 
         let (driver, _) = peer(Fault::Kinds(kinds)).await?;
         let storage = driver
             .open(OpenContext::new(
-                InstanceId::parse("instance")?,
+                StorageInstanceId::generate(),
                 Default::default(),
             ))
             .await?;

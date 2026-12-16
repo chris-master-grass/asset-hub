@@ -1,9 +1,9 @@
-use ah_vfs::application::driver_error::LifecycleFailure;
 use std::error::Error;
 use vfs_contract::{
     AttributeSupport, Capabilities, DirectorySupport, MutationBinding, Publication, ReadSupport,
     RenameSupport, WriteSupport,
 };
+use vfs_core::application::driver_error::LifecycleFailure;
 use vfs_plugin_codec::decode_capabilities;
 use vfs_plugin_protocol::{self as p, Capability};
 

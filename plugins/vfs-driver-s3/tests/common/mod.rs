@@ -2,9 +2,9 @@ use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
-use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
-use ah_vfs::application::port::{DriverFuture, SecretCipher, SecretContext};
 use std::sync::atomic::{AtomicU64, Ordering};
+use vfs_core::application::driver_error::{LifecycleError, LifecycleFailure};
+use vfs_core::application::port::{DriverFuture, SecretCipher, SecretContext};
 
 pub struct Cipher {
     key: Aes256Gcm,

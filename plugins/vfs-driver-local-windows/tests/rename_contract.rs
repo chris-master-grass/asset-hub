@@ -1,10 +1,10 @@
 #![cfg(target_os = "windows")]
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::operand::{ReadOperand, RemoveOperand};
-use ah_vfs::resolve::path::PathExpr;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::operand::{ReadOperand, RemoveOperand};
+use vfs_core::resolve::path::PathExpr;
 mod common;
 
-use ah_vfs::{application::port::Driver, testing::assert_same_path_rename_contract};
+use vfs_core::{application::port::Driver, testing::assert_same_path_rename_contract};
 use vfs_driver_local_windows::WindowsLocalDriver;
 
 #[tokio::test]
@@ -22,8 +22,8 @@ async fn local_same_path_rename_obeys_storage_contract() -> Result<(), Box<dyn s
 #[tokio::test]
 async fn rename_cannot_publish_over_a_differently_spelled_native_name()
 -> Result<(), Box<dyn std::error::Error>> {
-    use ah_vfs::resolve::operand::RenameOperand;
     use vfs_contract::{Failure, MutationOutcome, Rejection, RenameMode};
+    use vfs_core::resolve::operand::RenameOperand;
 
     let dir = tempfile::tempdir()?;
     let original = dir.path().join("Report");

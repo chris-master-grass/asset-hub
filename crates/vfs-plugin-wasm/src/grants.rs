@@ -1,12 +1,12 @@
 //! Explicit per-plugin authority. Runtime execution limits are independent of I/O grants.
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
 use serde::{Deserialize, Serialize};
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     time::Duration,
 };
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::driver_error::{LifecycleError, LifecycleFailure};
 use wasmtime_wasi::sockets::SocketAddrUse;
 
 #[derive(Clone, Default, Serialize, Deserialize)]

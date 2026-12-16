@@ -1,9 +1,5 @@
 //! Handle-bound metadata and link lookup on Linux.
 use super::{attributes, blocking, file_reader::LocalFileReader, file_writer::LocalFileWriter, fs};
-use ah_vfs::application::port::{
-    DirectoryBindings, EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader,
-    StorageFileWriter, StorageFuture,
-};
 use cap_std::fs::{Dir, File};
 use rustix::fs::{Mode, OFlags, ResolveFlags, fstat, mkdirat, openat2, readlinkat};
 use rustix::io::Errno;
@@ -17,6 +13,10 @@ use vfs_contract::{
     Rejection, RemoveKind, RemoveRequest, RenameMode, RenameRequest, StatRequest, StorageError,
     StorageKind, StoragePath, WriteRequest,
     adapter::{DirectorySelection, RenameDestination},
+};
+use vfs_core::application::port::{
+    DirectoryBindings, EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader,
+    StorageFileWriter, StorageFuture,
 };
 
 fn failure(operation: Operation, reason: Failure) -> StorageError {
@@ -813,7 +813,7 @@ mod tests {
             dir: Arc::new(root),
             directory_bindings: Arc::default(),
         };
-        use ah_vfs::resolve::{StorageOperations, operand::RenameOperand, path::PathExpr};
+        use vfs_core::resolve::{StorageOperations, operand::RenameOperand, path::PathExpr};
         let request = RenameOperand::new(
             PathExpr::parse(from.to_str().ok_or("source")?)?,
             PathExpr::parse(to.to_str().ok_or("destination")?)?,

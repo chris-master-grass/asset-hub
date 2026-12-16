@@ -12,7 +12,8 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-ah-vfs = { path = "../ah-vfs", version = "0.1.0" }
+ah-id = { workspace = true, features = ["uuid_v7"] }
+vfs-core = { path = "../vfs-core", version = "0.1.0" }
 vfs-contract.workspace = true
 vfs-plugin-codec = { path = "../vfs-plugin-codec", version = "0.1.0" }
 vfs-plugin-protocol = { path = "../vfs-plugin-protocol", version = "0.1.0" }

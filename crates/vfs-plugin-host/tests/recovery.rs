@@ -1,14 +1,14 @@
-use ah_vfs::application::port::*;
-use ah_vfs::domain::InstanceId;
-use ah_vfs::resolve::LookupContext;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::path::RootedPath;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use vfs_contract::{BackendFailure, Failure, Operation, Rejection, StorageError};
 use vfs_contract::{Entry, StoragePath};
+use vfs_core::application::port::*;
+use vfs_core::domain::StorageInstanceId;
+use vfs_core::resolve::LookupContext;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::path::RootedPath;
 use vfs_plugin_host::{
     OpenFuture, OpenedStorage, PluginDriver, SessionTransport, Transport, TransportFuture,
 };
@@ -107,8 +107,8 @@ impl Transport for Peer {
                 .lock()
                 .map_err(|_| vfs_plugin_host::convert::protocol_violation())?;
             if generation != self.generation.load(Ordering::SeqCst).to_string() {
-                return Err(ah_vfs::application::driver_error::LifecycleError::new(
-                    ah_vfs::application::driver_error::LifecycleFailure::Stale,
+                return Err(vfs_core::application::driver_error::LifecycleError::new(
+                    vfs_core::application::driver_error::LifecycleFailure::Stale,
                 )
                 .into());
             }
@@ -146,8 +146,8 @@ impl SessionTransport for Peer {
             if matches!(op, Op::Describe(p::Empty {})) {
                 self.descriptions.fetch_add(1, Ordering::SeqCst);
                 if self.fail_describe.swap(false, Ordering::SeqCst) {
-                    return Err(ah_vfs::application::driver_error::LifecycleError::new(
-                        ah_vfs::application::driver_error::LifecycleFailure::Unavailable,
+                    return Err(vfs_core::application::driver_error::LifecycleError::new(
+                        vfs_core::application::driver_error::LifecycleFailure::Unavailable,
                     )
                     .into());
                 }
@@ -288,7 +288,7 @@ async fn connect(peer: &Arc<Peer>) -> Result<Arc<PluginDriver>> {
 async fn open(driver: &PluginDriver) -> Result<Arc<dyn Storage>> {
     Ok(driver
         .open(OpenContext::new(
-            InstanceId::parse("instance")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?)
@@ -303,9 +303,9 @@ async fn stat(storage: &dyn Storage) -> std::result::Result<Entry, StorageError>
     })?;
     storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 path.to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -319,7 +319,7 @@ async fn new_opens_share_recovery_and_old_resources_stay_stale() -> Result {
     let old = open(&driver).await?;
     let mut reader = old
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),
@@ -339,7 +339,7 @@ async fn new_opens_share_recovery_and_old_resources_stay_stale() -> Result {
     let mut opens = vec![];
     for _ in 0..8 {
         let driver = driver.clone();
-        let id = InstanceId::parse("instance")?;
+        let id = StorageInstanceId::generate();
         opens.push(tokio::spawn(async move {
             driver.open(OpenContext::new(id, Default::default())).await
         }));
@@ -389,7 +389,7 @@ async fn unknown_commit_is_not_replayed_during_recovery() -> Result {
     let old = open(&driver).await?;
     let mut writer = old
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -444,7 +444,7 @@ async fn recovery_accepts_reordered_storage_kinds_but_rejects_changed_roots() ->
             .ok_or("invalid roots accepted")?;
         assert_eq!(
             error.lifecycle_error().ok_or("category")?.failure(),
-            ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
+            vfs_core::application::driver_error::LifecycleFailure::InvalidDeclaration
         );
     }
     assert_eq!(
@@ -470,7 +470,7 @@ async fn changed_declarations_require_a_new_registration() -> Result {
             .lifecycle_error()
             .ok_or("category")?
             .failure(),
-        ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
+        vfs_core::application::driver_error::LifecycleFailure::InvalidDeclaration
     );
     assert!(old.is_stale());
     assert!(driver.info().capabilities().stat());
@@ -542,8 +542,8 @@ impl Transport for ReopeningControl {
         Box::pin(async move {
             if self.reject_open {
                 self.peer.restart();
-                return Err(ah_vfs::application::driver_error::LifecycleError::new(
-                    ah_vfs::application::driver_error::LifecycleFailure::Stale,
+                return Err(vfs_core::application::driver_error::LifecycleError::new(
+                    vfs_core::application::driver_error::LifecycleFailure::Stale,
                 )
                 .into());
             }
@@ -577,12 +577,12 @@ async fn stale_open_recreates_transport_describes_initializes_and_opens_once_mor
 async fn host_resolves_the_operand_using_only_bound_child_observations() -> Result {
     let driver = connect(&Peer::new()).await?;
     let storage = open(&driver).await?;
-    let target = ah_vfs::resolve::read_link(
+    let target = vfs_core::resolve::read_link(
         storage.as_ref(),
-        ah_vfs::resolve::path::PathExpr::parse("../link")?,
+        vfs_core::resolve::path::PathExpr::parse("../link")?,
         LookupContext {
             working_directory: StoragePath::try_from("docs/sub")?,
-            intermediate_symlinks: ah_vfs::resolve::policy::IntermediateSymlinks::Reject,
+            intermediate_symlinks: vfs_core::resolve::policy::IntermediateSymlinks::Reject,
         },
     )
     .await?;

@@ -1,10 +1,3 @@
-use ah_vfs::application::driver_info::DriverInfo;
-use ah_vfs::application::dto::*;
-use ah_vfs::application::port::*;
-use ah_vfs::domain::InstanceId;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::operand::RemoveOperand;
-use ah_vfs::resolve::path::RootedPath;
 use std::{
     num::NonZeroUsize,
     sync::{
@@ -17,6 +10,13 @@ use vfs_contract::{
     BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
 };
 use vfs_contract::{Entry, StorageKind, StoragePath};
+use vfs_core::application::driver_info::DriverInfo;
+use vfs_core::application::dto::*;
+use vfs_core::application::port::*;
+use vfs_core::domain::StorageInstanceId;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::operand::RemoveOperand;
+use vfs_core::resolve::path::RootedPath;
 use vfs_plugin_codec as c;
 use vfs_plugin_grpc::GrpcTransport;
 use vfs_plugin_grpc_server::{
@@ -359,7 +359,7 @@ impl StorageFileWriter for Writer {
 async fn open(driver: &PluginDriver) -> Result<Arc<dyn Storage>> {
     Ok(driver
         .open(OpenContext::new(
-            InstanceId::parse("instance")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?)
@@ -367,9 +367,9 @@ async fn open(driver: &PluginDriver) -> Result<Arc<dyn Storage>> {
 async fn stat(storage: &dyn Storage) -> Result<u64> {
     let entry = storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -379,7 +379,7 @@ async fn stat(storage: &dyn Storage) -> Result<u64> {
 async fn read(storage: &dyn Storage) -> Result<Box<dyn StorageFileReader>> {
     Ok(storage
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),
@@ -397,8 +397,8 @@ async fn panic_recovery_uses_a_fresh_backend_and_never_replays_the_mutation() ->
             let faults = faults.clone();
             Box::pin(async move {
                 if faults.fail_factory.load(Ordering::SeqCst) {
-                    return Err(ah_vfs::application::driver_error::LifecycleError::new(
-                        ah_vfs::application::driver_error::LifecycleFailure::Unavailable,
+                    return Err(vfs_core::application::driver_error::LifecycleError::new(
+                        vfs_core::application::driver_error::LifecycleFailure::Unavailable,
                     )
                     .into());
                 }
@@ -701,7 +701,7 @@ async fn cancelled_initialization_requires_a_fresh_backend_and_acks_are_idempote
         .ok_or("different settings")?;
     assert_eq!(
         error.lifecycle_error().ok_or("category")?.failure(),
-        ah_vfs::application::driver_error::LifecycleFailure::Conflict
+        vfs_core::application::driver_error::LifecycleFailure::Conflict
     );
     dispatcher
         .call(
@@ -907,7 +907,7 @@ impl RawSession {
         tx.send(p::to_request(
             generation,
             &Op::Open(p::Open {
-                id: "instance".into(),
+                id: "01900000-0000-7000-8000-000000000001".into(),
                 config: Some(Default::default()),
             }),
             vec![],
@@ -1113,7 +1113,7 @@ async fn cancelling_an_inflight_commit_retires_the_writer_without_replay() -> Re
     let storage = open(&driver).await?;
     let mut writer = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -1262,7 +1262,7 @@ async fn storage_resources_are_never_accessible_through_unary_invoke() -> Result
     let reader = session.reader().await?;
     for operation in [
         Op::Open(p::Open {
-            id: "instance".into(),
+            id: "01900000-0000-7000-8000-000000000001".into(),
             config: Some(Default::default()),
         }),
         Op::ReaderNext(p::Handle { handle: reader }),
@@ -1396,7 +1396,7 @@ async fn dropping_child_resources_outside_tokio_does_not_need_an_expiry_scan() -
     let reader = read(storage.as_ref()).await?;
     let writer = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 StoragePath::try_from("file")?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -1433,7 +1433,7 @@ async fn resource_capacity_is_shared_across_sessions_and_released_on_disconnect(
         )
         .await?;
     let opening = || p::Open {
-        id: "instance".into(),
+        id: "01900000-0000-7000-8000-000000000001".into(),
         config: Some(Default::default()),
     };
     let first = dispatcher.open_session(&generation, opening()).await?;
@@ -1550,7 +1550,7 @@ async fn shutdown_cannot_be_undone_by_an_inflight_backend_recovery() -> Result {
             .open_session(
                 &dispatcher.generation(),
                 p::Open {
-                    id: "instance".into(),
+                    id: "01900000-0000-7000-8000-000000000001".into(),
                     config: Some(Default::default())
                 }
             )
@@ -1571,7 +1571,7 @@ async fn grpc_rejects_missing_open_configuration_before_allocating_storage() -> 
         generation,
         data: vec![],
         operation: Some(Op::Open(p::Open {
-            id: "instance".into(),
+            id: "01900000-0000-7000-8000-000000000001".into(),
             config: None,
         })),
     })

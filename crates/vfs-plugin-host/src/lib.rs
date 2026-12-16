@@ -5,10 +5,6 @@ use vfs_contract::{
 };
 pub use vfs_plugin_codec as convert;
 
-use ah_vfs::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
-use ah_vfs::application::driver_info::DriverInfo;
-use ah_vfs::application::dto::*;
-use ah_vfs::application::port::*;
 use std::{
     collections::HashSet,
     future::Future,
@@ -28,6 +24,10 @@ use vfs_contract::{
     CreateDirectoryRequest, LinkTarget, ListRequest, ReadLinkRequest, ReadRequest, RemoveKind,
     RemoveRequest, RenameMode, RenameRequest, StatRequest, WriteMode, WriteRequest,
 };
+use vfs_core::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
+use vfs_core::application::driver_info::DriverInfo;
+use vfs_core::application::dto::*;
+use vfs_core::application::port::*;
 use vfs_plugin_protocol::{self as p, Operation as Op, Value};
 
 pub type TransportFuture<'a> =

@@ -1,24 +1,24 @@
 use crate::{Capacity, CapacityUnit, MemoryDriverError, MemoryStorage};
-use ah_vfs::application::driver_error::{DriverError, InstanceConfigErrorKind};
-use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
-use ah_vfs::application::driver_info::DriverInfo;
-use ah_vfs::application::dto::{
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::sync::Mutex;
+use vfs_core::application::driver_error::{DriverError, InstanceConfigErrorKind};
+use vfs_core::application::driver_error::{LifecycleError, LifecycleFailure};
+use vfs_core::application::driver_info::DriverInfo;
+use vfs_core::application::dto::{
     InstanceConfig, InstanceConfigSchema, instance_config_string, instance_config_u64,
     validate_instance_config_fields,
 };
-use ah_vfs::application::port::{
+use vfs_core::application::port::{
     Driver, DriverFuture, InstanceProvisioner, OpenContext, PreparedConfig, Storage,
 };
-use ah_vfs::domain::DriverKey;
-use ah_vfs::domain::namespace::ChildMountPolicy;
-use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::Mutex;
+use vfs_core::domain::namespace::ChildMountPolicy;
+use vfs_core::domain::{DriverKey, StorageInstanceId};
 
 /// Repeated opens on this driver share volatile contents. Deleting an instance
 /// retains its data until the driver is dropped. Existing handles may outlive it.
 pub struct MemoryDriver {
     info: DriverInfo,
-    opened: Mutex<BTreeMap<String, Arc<MemoryStorage>>>,
+    opened: Mutex<BTreeMap<StorageInstanceId, Arc<MemoryStorage>>>,
 }
 impl MemoryDriver {
     pub const KEY: &'static str = "memory";
@@ -48,7 +48,7 @@ impl Driver for MemoryDriver {
             let config = context.config();
             let capacity = capacity(config)?;
             let mut opened = self.opened.lock().await;
-            let storage = match opened.entry(context.instance_id().as_str().into()) {
+            let storage = match opened.entry(context.instance_id().clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(Arc::new(MemoryStorage::new(capacity)))

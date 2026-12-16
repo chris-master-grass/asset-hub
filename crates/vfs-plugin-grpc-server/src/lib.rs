@@ -5,9 +5,8 @@ mod limits;
 mod security;
 pub use limits::ServerLimits;
 
-use ah_vfs::application::port::Driver;
+use vfs_core::application::port::Driver;
 
-use ah_vfs::application::driver_error::DriverError;
 use dispatch::Dispatcher;
 use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::{
@@ -16,6 +15,7 @@ use tokio::{
 };
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status, transport::Server};
+use vfs_core::application::driver_error::DriverError;
 use vfs_plugin_codec as c;
 pub use vfs_plugin_grpc_wire as wire;
 use vfs_plugin_protocol::{self as p, Operation as Op};

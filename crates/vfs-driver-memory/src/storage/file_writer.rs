@@ -1,5 +1,4 @@
 use super::{Blob, EntryData, MemoryEntry, Shared, error, metadata_error};
-use ah_vfs::application::port::{StorageFileWriter, StorageFuture};
 use std::{
     sync::{Arc, Weak},
     time::SystemTime,
@@ -8,6 +7,7 @@ use vfs_contract::{
     BackendFailure, Entry, Failure, Operation, Rejection, StorageError, StoragePath,
     adapter::DirectoryIdentity,
 };
+use vfs_core::application::port::{StorageFileWriter, StorageFuture};
 
 struct WriteSession {
     shared: Arc<Shared>,

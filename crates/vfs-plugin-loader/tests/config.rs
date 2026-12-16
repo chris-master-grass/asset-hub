@@ -1,9 +1,9 @@
 use ah_config::Registry;
-use ah_vfs::application::driver_catalog::DriverCatalog;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::operand::{ReadOperand, StatOperand, WriteOperand};
-use ah_vfs::resolve::path::PathExpr;
-use ah_vfs::resolve::policy::SymlinkAction;
+use vfs_core::application::driver_catalog::DriverCatalog;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::operand::{ReadOperand, StatOperand, WriteOperand};
+use vfs_core::resolve::path::PathExpr;
+use vfs_core::resolve::policy::SymlinkAction;
 use vfs_plugin_loader::{PluginConfig, PluginLoader, PluginSource, VfsConfig};
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -60,15 +60,15 @@ label = "configured"
 #[tokio::test]
 #[ignore = "build the WASI probe and set VFS_LOADER_TEST_TOKEN for the loopback server"]
 async fn configured_plugins_open_real_grpc_and_wasm_storage_sessions() -> Result {
-    use ah_vfs::{
-        application::{dto::InstanceConfig, port::OpenContext},
-        domain::{DriverKey, InstanceId},
-    };
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
     };
     use vfs_contract::{Publication, ReadRange, StorageKind, WriteMode};
+    use vfs_core::{
+        application::{dto::InstanceConfig, port::OpenContext},
+        domain::{DriverKey, StorageInstanceId},
+    };
 
     let directory = tempfile::tempdir()?;
     let probe = std::env::var_os("VFS_WASI_TEST_COMPONENT")
@@ -117,7 +117,7 @@ module = "probe.wasm"
         .get(&DriverKey::parse("wasi.probe")?)
         .ok_or("Wasm driver")?
         .open(OpenContext::new(
-            InstanceId::parse("wasm")?,
+            StorageInstanceId::generate(),
             InstanceConfig::default(),
         ))
         .await?;
@@ -132,7 +132,7 @@ module = "probe.wasm"
         .get(&DriverKey::parse("memory")?)
         .ok_or("gRPC driver")?
         .open(OpenContext::new(
-            InstanceId::parse("grpc")?,
+            StorageInstanceId::generate(),
             InstanceConfig::from([
                 ("capacity_size".into(), 64u64.into()),
                 ("capacity_unit".into(), "B".into()),

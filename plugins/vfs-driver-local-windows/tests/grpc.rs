@@ -1,23 +1,23 @@
 #![cfg(target_os = "windows")]
 //! End-to-end checks use the actual native plugin executable and a TCP channel.
-use ah_vfs::application::driver_error::LifecycleFailure;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::operand::{RenameOperand, WriteOperand};
-use ah_vfs::resolve::path::RootedPath;
 use vfs_contract::{
     BackendFailure, Failure, MutationOutcome, Operation, Publication, Rejection, RenameMode,
     WriteMode,
 };
+use vfs_core::application::driver_error::LifecycleFailure;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::operand::{RenameOperand, WriteOperand};
+use vfs_core::resolve::path::RootedPath;
 mod common;
-use ah_vfs::application::driver_catalog::DriverCatalog;
-use ah_vfs::application::dto::*;
-use ah_vfs::application::port::*;
 use std::{
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
     sync::Arc,
 };
 use vfs_contract::StoragePath;
+use vfs_core::application::driver_catalog::DriverCatalog;
+use vfs_core::application::dto::*;
+use vfs_core::application::port::*;
 use vfs_plugin_grpc::GrpcTransport;
 use vfs_plugin_host::PluginDriver;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -78,28 +78,28 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     let mut catalog = DriverCatalog::new();
     catalog.register(driver.clone(), Default::default()).await?;
     let root = tempfile::tempdir()?;
-    ah_vfs::testing::assert_range_read_contract(
+    vfs_core::testing::assert_range_read_contract(
         storage(driver.as_ref(), root.path(), records.clone())
             .await?
             .as_ref(),
     )
     .await?;
     let root = tempfile::tempdir()?;
-    ah_vfs::testing::assert_create_dir_contract(
+    vfs_core::testing::assert_create_dir_contract(
         storage(driver.as_ref(), root.path(), records.clone())
             .await?
             .as_ref(),
     )
     .await?;
     let root = tempfile::tempdir()?;
-    ah_vfs::testing::assert_pagination_contract(
+    vfs_core::testing::assert_pagination_contract(
         storage(driver.as_ref(), root.path(), records.clone())
             .await?
             .as_ref(),
     )
     .await?;
     let root = tempfile::tempdir()?;
-    ah_vfs::testing::assert_same_path_rename_contract(
+    vfs_core::testing::assert_same_path_rename_contract(
         storage(driver.as_ref(), root.path(), records.clone())
             .await?
             .as_ref(),
@@ -152,7 +152,7 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
 
     let mut writer = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 (StoragePath::try_from("retained")?).to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -168,7 +168,7 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     writer.commit().await?;
     let mut reader = storage
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 StoragePath::try_from("retained")?.to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),
@@ -210,7 +210,7 @@ async fn process_restart_rejects_old_resources_without_replaying_commit() -> Res
     let storage = storage(driver.as_ref(), root.path(), records.clone()).await?;
     let mut pending = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 (StoragePath::try_from("uncertain")?).to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -244,9 +244,9 @@ async fn process_restart_rejects_old_resources_without_replaying_commit() -> Res
         .await?;
     let old = storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 (StoragePath::root()).to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )

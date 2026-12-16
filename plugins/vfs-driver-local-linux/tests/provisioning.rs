@@ -1,12 +1,12 @@
 #![cfg(target_os = "linux")]
-use ah_vfs::application::driver_error::LifecycleFailure;
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::path::RootedPath;
+use vfs_core::application::driver_error::LifecycleFailure;
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::path::RootedPath;
 mod common;
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::dto::*;
-use ah_vfs::application::port::*;
 use vfs_contract::StoragePath;
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::dto::*;
+use vfs_core::application::port::*;
 use vfs_driver_local_linux::LinuxLocalDriver;
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 #[tokio::test]
@@ -50,7 +50,7 @@ async fn host_creation_opens_for_read_write_and_rejects_root_changes() -> Result
     let path = StoragePath::try_from("file")?;
     let mut writer = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path.clone().to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -62,7 +62,7 @@ async fn host_creation_opens_for_read_write_and_rejects_root_changes() -> Result
     writer.commit().await?;
     let mut reader = storage
         .read_file(
-            ah_vfs::resolve::operand::ReadOperand::new(
+            vfs_core::resolve::operand::ReadOperand::new(
                 (path).to_rooted_expr(),
                 vfs_contract::ReadRange::FULL,
             ),

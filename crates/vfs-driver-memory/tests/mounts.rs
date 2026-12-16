@@ -1,29 +1,29 @@
-use ah_vfs::application::mount_runtime::MountRuntime;
-use ah_vfs::resolve::operand::CreateDirectoryMode;
 use vfs_contract::{BackendFailure, Failure, Rejection};
+use vfs_core::application::mount_runtime::MountRuntime;
+use vfs_core::resolve::operand::CreateDirectoryMode;
 mod common;
 
-use ah_vfs::application::driver_catalog::DriverCatalog;
-use ah_vfs::application::driver_error::DriverError;
-use ah_vfs::application::dto::{
-    CreateDirRequest, DirQuery, EntryOrigin, MountFilter, MountRequest, MoveEntryRequest,
-    ReadFileRequest, RemoveEntryRequest, WriteFileRequest,
-};
-use ah_vfs::application::error::EntryError;
-use ah_vfs::application::port::MountRepository;
-use ah_vfs::application::service::{EntryService, MountService};
-use ah_vfs::domain::namespace::{MountTableError, VirtualPath};
-use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
-use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
 use common::*;
 use std::{num::NonZeroUsize, sync::Arc};
 use vfs_contract::StorageKind;
 use vfs_contract::WriteMode;
+use vfs_core::application::driver_catalog::DriverCatalog;
+use vfs_core::application::driver_error::DriverError;
+use vfs_core::application::dto::{
+    CreateDirRequest, DirQuery, EntryOrigin, MountFilter, MountRequest, MoveEntryRequest,
+    ReadFileRequest, RemoveEntryRequest, WriteFileRequest,
+};
+use vfs_core::application::error::EntryError;
+use vfs_core::application::port::MountRepository;
+use vfs_core::application::service::{EntryService, MountService};
+use vfs_core::domain::StorageInstanceId;
+use vfs_core::domain::namespace::{MountTableError, VirtualPath};
+use vfs_core::infrastructure::mount_repository::SqliteMountRepository;
 use vfs_driver_memory::{CapacityUnit, MemoryDriver};
 
 struct Fixture {
-    registry: ah_vfs::application::host_instance_registry::HostInstanceRegistry,
-    root: ah_vfs::application::dto::InstanceInfo,
+    registry: vfs_core::application::host_instance_registry::HostInstanceRegistry,
+    root: vfs_core::application::dto::InstanceInfo,
     repository: Arc<SqliteMountRepository>,
     mounts: MountService,
     entries: EntryService,
@@ -32,24 +32,17 @@ struct Fixture {
 fn virtual_path(value: &str) -> TestResult<VirtualPath> {
     Ok(VirtualPath::parse(value)?)
 }
-fn reference(id: &InstanceId) -> TestResult<DriverInstance> {
-    Ok(DriverInstance::new(
-        DriverKey::parse(MemoryDriver::KEY)?,
-        id.clone(),
-    ))
-}
-
 async fn fixture() -> TestResult<Fixture> {
     let pool = pool().await?;
     let driver = Arc::new(MemoryDriver::new()?);
     let registry = common::registry(driver.as_ref(), pool.clone()).await?;
-    let records = Arc::new(ah_vfs::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(pool.clone()).await?);
+    let records = Arc::new(vfs_core::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(pool.clone()).await?);
     let root = registry
         .create(common::memory_config(64, CapacityUnit::KiB))
         .await?;
     let repository = Arc::new(SqliteMountRepository::from_pool(pool).await?);
     let mut catalog = DriverCatalog::new();
-    ah_vfs::testing::register_driver(&mut catalog, driver.clone())?;
+    vfs_core::testing::register_driver(&mut catalog, driver.clone())?;
     let catalog = Arc::new(catalog);
     let runtime = Arc::new(MountRuntime::new(
         repository.clone(),
@@ -62,7 +55,7 @@ async fn fixture() -> TestResult<Fixture> {
     mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/")?,
-            driver_instance: reference(&root.id)?,
+            instance_id: root.id.clone(),
         })
         .await?;
     Ok(Fixture {
@@ -113,7 +106,7 @@ async fn mount_disable_enable_unmount_remount_preserves_instance_and_open_stream
         .mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/ram")?,
-            driver_instance: reference(&instance.id)?,
+            instance_id: instance.id.clone(),
         })
         .await?;
     write(&f.entries, "/ram/file", b"data").await?;
@@ -152,7 +145,7 @@ async fn mount_disable_enable_unmount_remount_preserves_instance_and_open_stream
     f.mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/ram")?,
-            driver_instance: reference(&instance.id)?,
+            instance_id: instance.id.clone(),
         })
         .await?;
     assert_eq!(read(&f.entries, "/ram/pending").await?, b"pending");
@@ -166,7 +159,7 @@ async fn mount_disable_enable_unmount_remount_preserves_instance_and_open_stream
         .id;
     assert!(matches!(
         f.mounts.unmount(root_id).await,
-        Err(ah_vfs::application::error::MountError::Table(
+        Err(vfs_core::application::error::MountError::Table(
             MountTableError::RootCannotBeRemoved
         ))
     ));
@@ -180,12 +173,12 @@ async fn missing_instances_and_duplicate_paths_do_not_persist_failed_mounts() ->
         .mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/missing")?,
-            driver_instance: reference(&InstanceId::parse("missing")?)?,
+            instance_id: StorageInstanceId::generate(),
         })
         .await;
     assert!(matches!(
         failure,
-        Err(ah_vfs::application::error::MountError::Driver(
+        Err(vfs_core::application::error::MountError::Driver(
             DriverError::InstanceNotFound(_)
         ))
     ));
@@ -193,14 +186,14 @@ async fn missing_instances_and_duplicate_paths_do_not_persist_failed_mounts() ->
     f.mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/ram")?,
-            driver_instance: reference(&f.root.id)?,
+            instance_id: f.root.id.clone(),
         })
         .await?;
     assert!(
         f.mounts
             .mount(MountRequest {
                 virtual_path: virtual_path("//ram/")?,
-                driver_instance: reference(&f.root.id)?
+                instance_id: f.root.id.clone()
             })
             .await
             .is_err()
@@ -221,7 +214,7 @@ async fn nested_mounts_overlay_backend_entries_and_synthesize_missing_parents() 
         .mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/virtual/ram")?,
-            driver_instance: reference(&instance.id)?,
+            instance_id: instance.id.clone(),
         })
         .await?;
     write(&f.entries, "/virtual/ram/file", b"nested").await?;
@@ -260,7 +253,7 @@ async fn same_instance_can_be_mounted_twice_but_moves_cannot_cross_mount_boundar
     f.mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/alias")?,
-            driver_instance: reference(&f.root.id)?,
+            instance_id: f.root.id.clone(),
         })
         .await?;
     write(&f.entries, "/file", b"shared").await?;
@@ -295,7 +288,7 @@ async fn remove_and_rename_use_explicit_kinds_and_keep_vfs_namespace_owned_entri
     f.mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/virtual/mount")?,
-            driver_instance: reference(&f.root.id)?,
+            instance_id: f.root.id.clone(),
         })
         .await?;
     write(&f.entries, "/file", b"retained").await?;
@@ -353,7 +346,7 @@ async fn create_dir_preserves_vfs_mount_boundaries_in_both_modes() -> TestResult
     f.mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/gap/ram")?,
-            driver_instance: reference(&f.root.id)?,
+            instance_id: f.root.id.clone(),
         })
         .await?;
     for name in ["/", "/gap", "/gap/ram"] {
@@ -363,9 +356,9 @@ async fn create_dir_preserves_vfs_mount_boundaries_in_both_modes() -> TestResult
                 .create_dir(CreateDirRequest::new(
                     name,
                     if recursive {
-                        ah_vfs::resolve::operand::CreateDirectoryMode::Recursive
+                        vfs_core::resolve::operand::CreateDirectoryMode::Recursive
                     } else {
-                        ah_vfs::resolve::operand::CreateDirectoryMode::Single
+                        vfs_core::resolve::operand::CreateDirectoryMode::Single
                     },
                 )?)
                 .await
@@ -381,7 +374,7 @@ async fn create_dir_preserves_vfs_mount_boundaries_in_both_modes() -> TestResult
 
 #[tokio::test]
 async fn create_dir_at_the_application_entry_preserves_a_trailing_slash() -> TestResult {
-    use ah_vfs::resolve::operand::CreateDirectoryMode::{Recursive, Single};
+    use vfs_core::resolve::operand::CreateDirectoryMode::{Recursive, Single};
 
     let f = fixture().await?;
     let mut writer = f
@@ -418,7 +411,7 @@ async fn capacity_and_unsupported_attribute_failures_reach_vfs_as_domain_errors(
     f.mounts
         .mount(MountRequest {
             virtual_path: virtual_path("/small")?,
-            driver_instance: reference(&instance.id)?,
+            instance_id: instance.id.clone(),
         })
         .await?;
     let mut writer = f
@@ -468,31 +461,26 @@ async fn capacity_and_unsupported_attribute_failures_reach_vfs_as_domain_errors(
 }
 
 #[tokio::test]
-async fn root_initialization_and_enable_persist_configuration_without_opening_backend() -> TestResult
-{
+async fn root_initialization_requires_an_existing_instance() -> TestResult {
     let driver = Arc::new(MemoryDriver::new()?);
     let repository = Arc::new(SqliteMountRepository::in_memory().await?);
     let mut catalog = DriverCatalog::new();
-    ah_vfs::testing::register_driver(&mut catalog, driver)?;
-    let catalog = Arc::new(catalog);
-    let runtime = Arc::new(MountRuntime::new(repository, catalog, Arc::new(ah_vfs::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(pool().await?).await?), None));
-    let mounts = MountService::new(runtime.clone());
-    let entries = EntryService::new(runtime);
-    let id = mounts
-        .initialize_root(reference(&InstanceId::parse("missing")?)?)
-        .await?;
-    mounts.disable(id).await?;
-    mounts.enable(id).await?;
-    assert!(entries.capabilities(&virtual_path("/")?).await?.stat());
-    let error = entries
-        .stat_entry(&virtual_path("/file")?)
-        .await
-        .err()
-        .ok_or("opening must fail")?;
-    assert!(matches!(
-        error,
-        EntryError::Driver(DriverError::InstanceNotFound(_))
+    vfs_core::testing::register_driver(&mut catalog, driver)?;
+    let records = Arc::new(vfs_core::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(pool().await?).await?);
+    let runtime = Arc::new(MountRuntime::new(
+        repository.clone(),
+        Arc::new(catalog),
+        records,
+        None,
     ));
+    let mounts = MountService::new(runtime);
+    assert!(matches!(
+        mounts.initialize_root(StorageInstanceId::generate()).await,
+        Err(vfs_core::application::error::MountError::Driver(
+            DriverError::InstanceNotFound(_)
+        ))
+    ));
+    assert!(repository.list(MountFilter::default()).await?.is_empty());
     Ok(())
 }
 

@@ -1,18 +1,18 @@
 #![allow(dead_code)]
-use ah_vfs::resolve::StorageOperations;
-use ah_vfs::resolve::path::RootedPath;
 use vfs_contract::{Failure, Rejection};
+use vfs_core::resolve::StorageOperations;
+use vfs_core::resolve::path::RootedPath;
 
-use ah_vfs::application::port::{Storage, StorageFileReader};
 use vfs_contract::StoragePath;
+use vfs_core::application::port::{Storage, StorageFileReader};
 
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub fn memory_config(
     size: u64,
     unit: vfs_driver_memory::CapacityUnit,
-) -> ah_vfs::application::dto::InstanceConfig {
-    ah_vfs::application::dto::InstanceConfig::from([
+) -> vfs_core::application::dto::InstanceConfig {
+    vfs_core::application::dto::InstanceConfig::from([
         ("capacity_size".into(), size.into()),
         ("capacity_unit".into(), unit.as_str().into()),
     ])
@@ -32,7 +32,7 @@ pub async fn pool() -> TestResult<sqlx::SqlitePool> {
 pub async fn put(storage: &dyn Storage, name: &str, bytes: &[u8]) -> TestResult {
     let mut writer = storage
         .write_file(
-            ah_vfs::resolve::operand::WriteOperand::new(
+            vfs_core::resolve::operand::WriteOperand::new(
                 path(name)?.to_rooted_expr(),
                 vfs_contract::WriteMode::CreateNew,
                 vfs_contract::Publication::Staged,
@@ -59,7 +59,7 @@ pub async fn get(storage: &dyn Storage, name: &str) -> TestResult<Vec<u8>> {
     collect(
         storage
             .read_file(
-                ah_vfs::resolve::operand::ReadOperand::new(
+                vfs_core::resolve::operand::ReadOperand::new(
                     path(name)?.to_rooted_expr(),
                     vfs_contract::ReadRange::FULL,
                 ),
@@ -74,9 +74,9 @@ pub async fn get(storage: &dyn Storage, name: &str) -> TestResult<Vec<u8>> {
 pub async fn mkdir(storage: &dyn Storage, name: &str) -> TestResult {
     storage
         .create_dir(
-            ah_vfs::resolve::operand::CreateDirectoryOperand::new(
+            vfs_core::resolve::operand::CreateDirectoryOperand::new(
                 path(name)?.to_rooted_expr(),
-                ah_vfs::resolve::operand::CreateDirectoryMode::Recursive,
+                vfs_core::resolve::operand::CreateDirectoryMode::Recursive,
             ),
             Default::default(),
         )
@@ -87,9 +87,9 @@ pub async fn mkdir(storage: &dyn Storage, name: &str) -> TestResult {
 pub async fn exists(storage: &dyn Storage, name: &str) -> TestResult<bool> {
     match storage
         .stat_entry(
-            ah_vfs::resolve::operand::StatOperand::new(
+            vfs_core::resolve::operand::StatOperand::new(
                 path(name)?.to_rooted_expr(),
-                ah_vfs::resolve::policy::SymlinkAction::Preserve,
+                vfs_core::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
@@ -102,14 +102,14 @@ pub async fn exists(storage: &dyn Storage, name: &str) -> TestResult<bool> {
 }
 
 pub async fn registry(
-    driver: &dyn ah_vfs::application::port::Driver,
+    driver: &dyn vfs_core::application::port::Driver,
     pool: sqlx::SqlitePool,
 ) -> Result<
-    ah_vfs::application::host_instance_registry::HostInstanceRegistry,
+    vfs_core::application::host_instance_registry::HostInstanceRegistry,
     Box<dyn std::error::Error>,
 > {
     let provisioner = driver.provisioner();
-    Ok(ah_vfs::application::host_instance_registry::HostInstanceRegistry::new(
+    Ok(vfs_core::application::host_instance_registry::HostInstanceRegistry::new(
         driver.info(), provisioner,
-        std::sync::Arc::new(ah_vfs::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(pool).await?), None))
+        std::sync::Arc::new(vfs_core::infrastructure::instance_record_repository::SqliteInstanceRecordRepository::from_pool(pool).await?), None))
 }

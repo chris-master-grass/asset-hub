@@ -1,13 +1,13 @@
 //! Exercise the production transport and authorization hooks with real components.
 use super::*;
-use ah_vfs::{
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use vfs_core::{
     application::{
         dto::InstanceConfig,
         port::{Driver, OpenContext},
     },
-    domain::InstanceId,
+    domain::StorageInstanceId,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use vfs_plugin_host::PluginDriver;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 fn component() -> Option<Vec<u8>> {
@@ -133,11 +133,11 @@ async fn host_follows_an_intermediate_link_in_a_real_component() -> Result {
     let driver = driver(bytes, Default::default()).await?;
     let storage = driver
         .open(OpenContext::new(
-            InstanceId::parse("one")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?;
-    use ah_vfs::resolve::{
+    use vfs_core::resolve::{
         StorageOperations, operand::StatOperand, path::PathExpr, policy::SymlinkAction,
     };
     let device = storage
@@ -154,7 +154,7 @@ async fn host_follows_an_intermediate_link_in_a_real_component() -> Result {
             .contains(device.storage_kind())
     );
     let operand = PathExpr::parse("/alias/link")?;
-    let bytes = ah_vfs::resolve::read_link(storage.as_ref(), operand, Default::default()).await?;
+    let bytes = vfs_core::resolve::read_link(storage.as_ref(), operand, Default::default()).await?;
     assert_eq!(bytes.as_bytes(), b"\xff/");
     Ok(())
 }
@@ -620,13 +620,13 @@ async fn components_only_and_configured_storage_concurrency_are_enforced() -> Re
     let client = driver(bytes, grants).await?;
     let first = client
         .open(OpenContext::new(
-            InstanceId::parse("one")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await?;
     let error = client
         .open(OpenContext::new(
-            InstanceId::parse("two")?,
+            StorageInstanceId::generate(),
             Default::default(),
         ))
         .await
@@ -638,7 +638,7 @@ async fn components_only_and_configured_storage_concurrency_are_enforced() -> Re
     );
     drop(first);
     // Resource::drop schedules Release on the runtime instead of blocking Drop.
-    let id = InstanceId::parse("two")?;
+    let id = StorageInstanceId::generate();
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match client
