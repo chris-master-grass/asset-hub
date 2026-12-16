@@ -609,7 +609,7 @@ impl Transport for ControlTransport {
                 return Err(LifecycleError::new(LifecycleFailure::Stale).into());
             }
             // This snapshot never waits for execution in the control Store.
-            let (mut expected, settings) = {
+            let (expected, settings) = {
                 let bootstrap = self
                     .bootstrap
                     .read()
@@ -640,13 +640,7 @@ impl Transport for ControlTransport {
             else {
                 return Err(c::protocol_violation());
             };
-            let mut description = *description;
-            let generation = description.generation.clone();
-            expected.generation.clear();
-            description.generation.clear();
-            if expected != description {
-                return Err(c::protocol_violation());
-            }
+            let generation = c::match_declaration(expected, *description)?;
             instance
                 .call(
                     &generation,

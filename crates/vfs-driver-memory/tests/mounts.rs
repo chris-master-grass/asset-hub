@@ -530,3 +530,38 @@ async fn commit_and_rename_classify_the_published_path_without_changing_file_io(
     assert_eq!(read(&entries, "/plain").await?, b"data");
     Ok(())
 }
+
+#[tokio::test]
+async fn classification_failure_after_commit_leaves_the_file_published_and_writer_closed()
+-> TestResult {
+    use vfs_contract::Operation;
+    use vfs_entry::{EntryType, EntryTypeRegistry};
+
+    let entries = fixture()
+        .await?
+        .entries
+        .with_entry_types(EntryTypeRegistry::builder(), |_, _| {
+            Some(EntryType::directory())
+        })?;
+    let mut writer = entries
+        .write_file(WriteFileRequest {
+            path: virtual_path("/published")?,
+            mode: WriteMode::CreateNew,
+            publication: vfs_contract::Publication::Atomic,
+        })
+        .await?;
+    writer.write_chunk(b"published once").await?;
+    assert!(matches!(
+        writer.commit().await,
+        Err(EntryError::WrongStorageKind {
+            operation: Operation::Write,
+            ..
+        })
+    ));
+    assert!(matches!(
+        writer.commit().await,
+        Err(EntryError::Storage(error)) if error.failure() == Failure::Backend(BackendFailure::Closed)
+    ));
+    assert_eq!(read(&entries, "/published").await?, b"published once");
+    Ok(())
+}

@@ -57,7 +57,7 @@ impl DriverInfo {
     pub fn custom_storage_kinds(&self) -> impl Iterator<Item = &StorageKind> {
         self.storage_kinds
             .iter()
-            .filter(|kind| kind.namespace() != "core")
+            .filter(|kind| !BUILTIN_KINDS.contains(kind))
     }
 
     /// Borrow stable plugin-wide settings metadata. Schemas contain no credentials;

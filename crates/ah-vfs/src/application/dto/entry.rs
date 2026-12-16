@@ -79,10 +79,15 @@ pub struct DirQuery {
 pub struct VfsDirectoryCursor {
     pub(crate) path: VirtualPath,
     pub(crate) mounts: Arc<MountTable>,
-    pub(crate) storage: Arc<dyn crate::application::port::Storage>,
     pub(crate) after: String,
-    pub(crate) directory: Option<DirectorySelection>,
-    pub(crate) backend: Option<DirectoryCursor>,
+    pub(crate) backend: Option<BackendDirectory>,
+}
+
+#[derive(Clone)]
+pub(crate) struct BackendDirectory {
+    pub(crate) storage: Arc<dyn crate::application::port::Storage>,
+    pub(crate) selection: DirectorySelection,
+    pub(crate) after: Option<DirectoryCursor>,
 }
 
 pub struct DirPage {

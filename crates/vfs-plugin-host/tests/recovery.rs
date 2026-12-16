@@ -23,6 +23,7 @@ struct Peer {
     descriptions: AtomicUsize,
     next: AtomicU64,
     changed: AtomicBool,
+    storage_kinds: Mutex<Vec<String>>,
     fail_describe: AtomicBool,
     commits: AtomicUsize,
     suspend_initialize: AtomicBool,
@@ -38,6 +39,7 @@ impl Peer {
             descriptions: AtomicUsize::new(0),
             next: AtomicU64::new(2),
             changed: AtomicBool::new(false),
+            storage_kinds: Mutex::new(vec![]),
             fail_describe: AtomicBool::new(false),
             commits: AtomicUsize::new(0),
             suspend_initialize: AtomicBool::new(false),
@@ -83,7 +85,11 @@ impl Peer {
 
             settings_schema: None,
             instance_schema: None,
-            storage_kinds: vec![],
+            storage_kinds: self
+                .storage_kinds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
             config_version: 1,
         }
     }
@@ -410,6 +416,41 @@ async fn unknown_commit_is_not_replayed_during_recovery() -> Result {
         Failure::Backend(BackendFailure::Closed)
     );
     assert_eq!(peer.commits.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_accepts_reordered_storage_kinds_but_rejects_changed_roots() -> Result {
+    let peer = Peer::new();
+    let set_kinds = |kinds: &[&str]| -> Result {
+        *peer.storage_kinds.lock().map_err(|_| "kinds lock")? =
+            kinds.iter().map(|kind| (*kind).to_owned()).collect();
+        Ok(())
+    };
+    set_kinds(&["test:socket", "test:fifo"])?;
+    let driver = connect(&peer).await?;
+    peer.restart();
+    set_kinds(&["test:fifo", "test:socket"])?;
+    driver.reconnect().await?;
+    let storage = open(&driver).await?;
+    assert!(storage.storage_kinds().contains(&"test:socket".parse()?));
+    for kinds in [["test:fifo", "test:block"], ["test:fifo", "test:fifo"]] {
+        peer.restart();
+        set_kinds(&kinds)?;
+        let error = driver
+            .reconnect()
+            .await
+            .err()
+            .ok_or("invalid roots accepted")?;
+        assert_eq!(
+            error.lifecycle_error().ok_or("category")?.failure(),
+            ah_vfs::application::driver_error::LifecycleFailure::InvalidDeclaration
+        );
+    }
+    assert_eq!(
+        peer.initialized.lock().map_err(|_| "settings lock")?.len(),
+        2
+    );
     Ok(())
 }
 

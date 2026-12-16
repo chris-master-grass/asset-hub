@@ -414,6 +414,60 @@ async fn repeated_first_page_is_rejected_by_direct_and_mounted_listing() -> Test
 }
 
 #[tokio::test]
+async fn virtual_only_ancestors_support_pagination_without_a_storage_address() -> TestResult {
+    let (files, mounts) = services(Response::Normal).await?;
+    let parent = VirtualPath::parse("/cloud:archive")?;
+    let mut ids = Vec::new();
+    for name in ["b", "a"] {
+        let mounted = mounts
+            .mount(MountRequest {
+                virtual_path: parent.join(name)?,
+                driver_instance: DriverInstance::new(
+                    DriverKey::parse("fake")?,
+                    InstanceId::parse("leaf")?,
+                ),
+            })
+            .await?;
+        ids.push(mounted.id);
+    }
+    assert_eq!(
+        files.stat_entry(&parent).await?.origin,
+        EntryOrigin::SyntheticDir
+    );
+    let size = PageSize::new(1)?;
+    let first = files
+        .list_entries(&parent, DirQuery { cursor: None, size })
+        .await?;
+    assert_eq!(first.entries.len(), 1);
+    assert_eq!(first.entries[0].path, parent.join("a")?);
+    let cursor = first.continuation.ok_or("expected a second mount")?;
+    let second = files
+        .list_entries(
+            &parent,
+            DirQuery {
+                cursor: Some(cursor.clone()),
+                size,
+            },
+        )
+        .await?;
+    assert_eq!(second.entries.len(), 1);
+    assert_eq!(second.entries[0].path, parent.join("b")?);
+    assert!(second.continuation.is_none());
+    assert!(matches!(
+        files
+            .list_entries(&parent.join("missing")?, DirQuery::default())
+            .await,
+        Err(EntryError::InvalidStorageAddress(_))
+    ));
+    mounts.disable(ids[0]).await?;
+    assert!(matches!(
+        files.list_entries(&parent, DirQuery { cursor: Some(cursor), size }).await,
+        Err(EntryError::Storage(error)) if error.failure() == Failure::Backend(BackendFailure::Stale)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn mount_points_and_synthetic_dirs_keep_distinct_namespace_behavior() -> TestResult {
     let (files, mounts) = services(Response::Normal).await?;
     let nested = VirtualPath::parse("/docs/nested")?;
@@ -505,6 +559,40 @@ async fn logical_subtypes_preserve_file_metadata_and_are_consistent_across_views
         .await?;
     assert_eq!(page.entries[0].entry_type(), &png);
     assert_eq!(page.entries[1].entry_type(), &EntryType::file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn listing_classifies_only_the_entries_returned_on_this_page() -> TestResult {
+    use vfs_entry::{EntryType, EntryTypeRegistry};
+    let (files, _mounts) = services(Response::Normal).await?;
+    let unknown = EntryType::try_from("media:unknown")?;
+    let files = files.with_entry_types(EntryTypeRegistry::builder(), move |path, _| {
+        (path.as_str() == "/docs").then(|| unknown.clone())
+    })?;
+    let root = VirtualPath::root();
+    let size = PageSize::new(1)?;
+    let first = files
+        .list_entries(&root, DirQuery { cursor: None, size })
+        .await?;
+    assert_eq!(first.entries.len(), 1);
+    assert_eq!(first.entries[0].path.as_str(), "/a");
+    let cursor = first.continuation.ok_or("expected a second page")?;
+    assert!(matches!(
+        files
+            .list_entries(
+                &root,
+                DirQuery {
+                    cursor: Some(cursor),
+                    size
+                }
+            )
+            .await,
+        Err(EntryError::Classification {
+            operation: Operation::List,
+            ..
+        })
+    ));
     Ok(())
 }
 

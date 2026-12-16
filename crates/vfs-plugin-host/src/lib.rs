@@ -351,7 +351,7 @@ impl RemoteInstances {
     }
     async fn reconnect(&self, force: bool) -> Result<Arc<Runtime<dyn Transport>>, DriverError> {
         let factory = self.factory.clone();
-        let mut expected = self.description.clone();
+        let expected = self.description.clone();
         let connection = self.connection.clone();
         // Recovery owns initialization even if its initiating request is cancelled.
         // Concurrent callers share the published runtime and never replay their op.
@@ -361,21 +361,15 @@ impl RemoteInstances {
                 return Ok(connection.runtime.clone());
             }
             let transport = factory.connect().await?;
-            let mut description = describe(transport.as_ref()).await?;
-            let generation = description.generation.clone();
-            let changed = generation != connection.runtime.generation;
-            if changed {
+            let description = describe(transport.as_ref()).await?;
+            if description.generation != connection.runtime.generation {
                 connection.runtime.stale.store(true, Ordering::Release);
             }
             p::negotiate(&description, transport.host_capabilities()).map_err(|error| {
                 LifecycleError::with_source(LifecycleFailure::Unsupported, error)
             })?;
             convert::driver_info(&description)?;
-            expected.generation.clear();
-            description.generation.clear();
-            if expected != description {
-                return Err(convert::protocol_violation());
-            }
+            let generation = convert::match_declaration(expected, description)?;
             let runtime = Runtime::new(transport, generation);
             if let Some(settings) = &connection.settings {
                 runtime

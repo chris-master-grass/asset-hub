@@ -231,6 +231,28 @@ pub fn describe(driver: &dyn Driver, generation: String) -> p::Description {
         ..p::description_header(generation)
     }
 }
+
+/// Check a new instance against a previously validated declaration and return
+/// its generation. Storage kinds have no iteration order. Sorting both lists
+/// preserves duplicates, so an invalid list cannot match the registered roots.
+pub fn match_declaration(
+    mut expected: p::Description,
+    mut actual: p::Description,
+) -> Result<String, DriverError> {
+    expected.generation.clear();
+    let generation = std::mem::take(&mut actual.generation);
+    expected.storage_kinds.sort_unstable();
+    actual.storage_kinds.sort_unstable();
+    if expected != actual || !valid_generation(&generation) {
+        return Err(protocol_violation());
+    }
+    Ok(generation)
+}
+
+fn valid_generation(generation: &str) -> bool {
+    (1..=128).contains(&generation.len())
+}
+
 pub fn driver_info(d: &p::Description) -> Result<DriverInfo, DriverError> {
     // Import availability is transport-specific; portable declarations are not.
     p::negotiate_protocol(d)
@@ -240,7 +262,7 @@ pub fn driver_info(d: &p::Description) -> Result<DriverInfo, DriverError> {
             &p::json_object(schema.clone()).map_err(protocol_violation_with_source)?,
         )?;
     }
-    if d.generation.is_empty() || d.generation.len() > 128 || d.name.len() > 4096 {
+    if !valid_generation(&d.generation) || d.name.len() > 4096 {
         return Err(protocol_violation());
     }
     let mut kinds = vfs_contract::StorageKindRegistry::builder();

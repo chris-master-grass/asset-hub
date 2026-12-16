@@ -2,8 +2,8 @@
 
 use crate::application::classification::Classification;
 use crate::application::dto::{
-    CreateDirRequest, DirPage, DirQuery, EntryOrigin, EntryView, MoveEntryRequest, ReadFileRequest,
-    RemoveEntryRequest, VfsDirectoryCursor, WriteFileRequest,
+    BackendDirectory, CreateDirRequest, DirPage, DirQuery, EntryOrigin, EntryView,
+    MoveEntryRequest, ReadFileRequest, RemoveEntryRequest, VfsDirectoryCursor, WriteFileRequest,
 };
 use crate::application::error::EntryError;
 use crate::application::mount_runtime::MountRuntime;
@@ -19,7 +19,7 @@ use crate::resolve::operand::{
 use crate::resolve::path::RootedPath;
 use crate::resolve::policy::SymlinkAction;
 use vfs_contract::{AttributeAction, AttributeResult, StoragePath};
-use vfs_contract::{BackendFailure, DirectoryCursor};
+use vfs_contract::{BackendFailure, PageSize};
 use vfs_contract::{Capabilities, LinkTarget};
 use vfs_contract::{ContractViolation, Failure, Operation, Rejection, StorageError};
 use vfs_entry::{EntryType, EntryTypeRegistry, EntryTypeRegistryBuilder, EntryTypeRegistryError};
@@ -202,6 +202,69 @@ impl EntryService {
         .await?)
     }
 
+    async fn listing_backend(
+        &self,
+        table: &MountTable,
+        path: &VirtualPath,
+        size: PageSize,
+    ) -> Result<Option<BackendDirectory>, EntryError> {
+        let synthetic = matches!(Self::classify(table, path), NamespaceEntry::SyntheticDir);
+        let opened = self
+            .open_checked(table.resolve(path)?, Operation::List, |caps| {
+                caps.require(Operation::List)?;
+                if synthetic {
+                    caps.require(Operation::Stat)?;
+                }
+                Ok(())
+            })
+            .await;
+        let (relative, storage) = match opened {
+            // A virtual mount ancestor such as /cloud:archive can never have
+            // a counterpart at this address in the enclosing storage.
+            Err(EntryError::InvalidStorageAddress(_)) if synthetic => return Ok(None),
+            result => result?,
+        };
+        let context = LookupContext::default();
+        if synthetic {
+            match storage
+                .stat_entry(
+                    StatOperand::new(relative.to_rooted_expr(), SymlinkAction::Preserve),
+                    context.clone(),
+                )
+                .await
+            {
+                // An intermediate link may point outside this virtual directory.
+                Ok(entry) if entry.is_directory() && entry.path() == &relative => {}
+                Ok(_) => return Ok(None),
+                Err(error)
+                    if matches!(
+                        error.failure(),
+                        Failure::Rejected(Rejection::NotFound | Rejection::NotDirectory)
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let request = ListOperand::new(ListOperandTarget::Path(relative.to_rooted_expr()), size);
+        let selection = storage.select_directory(&request, context).await?;
+        // The stat and selection are independent observations of a live path.
+        if synthetic && selection.address() != &relative {
+            return Err(StorageError::without_effects(
+                Operation::List,
+                Failure::Rejected(Rejection::Conflict),
+                None,
+            )
+            .into());
+        }
+        Ok(Some(BackendDirectory {
+            storage,
+            selection,
+            after: None,
+        }))
+    }
+
     /// Merge live backend pages with the current virtual namespace.
     /// A continuation must use the original virtual path, live mount snapshot,
     /// and selected directory. A different virtual path returns
@@ -212,87 +275,36 @@ impl EntryService {
         path: &VirtualPath,
         query: DirQuery,
     ) -> Result<DirPage, EntryError> {
-        let stale = || {
-            StorageError::without_effects(
-                Operation::List,
-                Failure::Backend(BackendFailure::Stale),
-                None,
-            )
-        };
-        let cursor = query.cursor;
-        if cursor.as_ref().is_some_and(|cursor| &cursor.path != path) {
+        if query
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| &cursor.path != path)
+        {
             return Err(EntryError::CursorPathMismatch);
         }
         let table = self.runtime.table().await?;
-        let (storage, directory) = match &cursor {
+        let (after, mut backend) = match query.cursor {
             Some(cursor) => {
-                if !Arc::ptr_eq(&cursor.mounts, &table) || cursor.storage.is_stale() {
-                    return Err(stale().into());
+                if !Arc::ptr_eq(&cursor.mounts, &table)
+                    || cursor
+                        .backend
+                        .as_ref()
+                        .is_some_and(|dir| dir.storage.is_stale())
+                {
+                    return Err(StorageError::without_effects(
+                        Operation::List,
+                        Failure::Backend(BackendFailure::Stale),
+                        None,
+                    )
+                    .into());
                 }
-                (cursor.storage.clone(), cursor.directory.clone())
+                (Some(cursor.after), cursor.backend)
             }
-            None => {
-                let synthetic =
-                    matches!(Self::classify(&table, path), NamespaceEntry::SyntheticDir);
-                let (relative, storage) = self
-                    .open_checked(table.resolve(path)?, Operation::List, |caps| {
-                        caps.require(Operation::List)?;
-                        if synthetic {
-                            caps.require(Operation::Stat)?;
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                let context = LookupContext::default();
-                let request = ListOperand::new(
-                    ListOperandTarget::Path(relative.to_rooted_expr()),
-                    query.size,
-                );
-                let directory = if synthetic {
-                    match storage
-                        .stat_entry(
-                            StatOperand::new(relative.to_rooted_expr(), SymlinkAction::Preserve),
-                            context.clone(),
-                        )
-                        .await
-                    {
-                        // Merge a synthetic directory only with its own backend
-                        // address. An intermediate link can resolve elsewhere.
-                        Ok(entry) if entry.is_directory() && entry.path() == &relative => {
-                            let selection = storage.select_directory(&request, context).await?;
-                            // The resolver already checked the backend's selection against its
-                            // own observation. This compares two independent observations.
-                            if selection.address() != entry.path() {
-                                return Err(StorageError::without_effects(
-                                    Operation::List,
-                                    Failure::Rejected(Rejection::Conflict),
-                                    None,
-                                )
-                                .into());
-                            }
-                            Some(selection)
-                        }
-                        Ok(_) => None,
-                        Err(error)
-                            if matches!(
-                                error.failure(),
-                                Failure::Rejected(Rejection::NotFound | Rejection::NotDirectory)
-                            ) =>
-                        {
-                            None
-                        }
-                        Err(error) => return Err(error.into()),
-                    }
-                } else {
-                    Some(storage.select_directory(&request, context).await?)
-                };
-                (storage, directory)
-            }
+            None => (None, self.listing_backend(&table, path, query.size).await?),
         };
-
-        let after = cursor.as_ref().map(|cursor| cursor.after.clone());
         let limit = query.size.get();
-        let mut candidates = BTreeMap::<String, (EntryView, Option<DirectoryCursor>)>::new();
+        let mut more = false;
+        let mut candidates = BTreeMap::<String, EntryView>::new();
         for mount in table.iter() {
             let Some(suffix) = mount.virtual_path().strip_prefix(path) else {
                 continue;
@@ -309,17 +321,19 @@ impl EntryService {
                 .map_or(EntryOrigin::SyntheticDir, |mount| EntryOrigin::MountPoint {
                     enabled: mount.enabled(),
                 });
-            candidates.insert(name.to_owned(), (EntryView::dir(child, origin), None));
-            if candidates.len() > limit + 1 {
+            candidates.insert(name.to_owned(), EntryView::dir(child, origin));
+            if candidates.len() > limit {
                 candidates.pop_last();
+                more = true;
             }
         }
 
-        // Keep only one page of merged candidates plus a lookahead. A shadowed
-        // backend name still advances its instance cursor when emitted.
-        let mut backend = cursor.and_then(|cursor| cursor.backend);
-        if let Some(selection) = &directory {
-            let mut scan = backend.clone();
+        // Backend names arrive in order. Once a name falls beyond the full
+        // merged page, it proves there is another page without classifying it.
+        // A shadowed name still advances its instance cursor when emitted.
+        if let Some(directory) = &mut backend {
+            let selection = &directory.selection;
+            let mut scan = directory.after.clone();
             'pages: loop {
                 let target = scan.map_or_else(
                     || ListOperandTarget::Path(selection.address().to_rooted_expr()),
@@ -333,38 +347,37 @@ impl EntryService {
                         Some(Box::new(cause)),
                     )
                 })?;
-                let page = crate::resolve::checked_page(storage.as_ref(), &bound).await?;
+                let page = crate::resolve::checked_page(directory.storage.as_ref(), &bound).await?;
                 for (index, entry) in page.entries().iter().enumerate() {
                     let checkpoint = page
                         .checkpoint(index)
                         .ok_or(EntryError::InvalidStorageResponse("child has no name"))?;
                     let name = checkpoint.after().as_str();
                     if after.as_deref().is_some_and(|after| name <= after) {
-                        backend = Some(checkpoint);
+                        directory.after = Some(checkpoint);
                         continue;
                     }
-                    if candidates.len() > limit
+                    if candidates.len() == limit
                         && candidates
                             .last_key_value()
                             .is_some_and(|(last, _)| name > last.as_str())
                     {
+                        more = true;
                         break 'pages;
                     }
-                    if let Some((_, position)) = candidates.get_mut(name) {
-                        *position = Some(checkpoint);
-                    } else {
+                    if !candidates.contains_key(name) {
                         let virtual_path = path.join(name)?;
                         candidates.insert(
                             name.to_owned(),
-                            (
-                                self.types.view(virtual_path, entry, Operation::List)?,
-                                Some(checkpoint),
-                            ),
+                            self.types.view(virtual_path, entry, Operation::List)?,
                         );
-                        if candidates.len() > limit + 1 {
+                        if candidates.len() > limit {
                             candidates.pop_last();
+                            more = true;
                         }
                     }
+                    // Later backend names can displace only larger mount names.
+                    directory.after = Some(checkpoint);
                 }
                 let Some(next) = page.continuation() else {
                     break;
@@ -373,28 +386,19 @@ impl EntryService {
             }
         }
 
-        let more = candidates.len() > limit;
-        let mut entries = Vec::with_capacity(limit.min(candidates.len()));
-        let mut last = None;
-        for (name, (entry, position)) in candidates.into_iter().take(limit) {
-            if position.is_some() {
-                backend = position;
-            }
-            last = Some(name);
-            entries.push(entry);
-        }
         let continuation = if more {
-            last.map(|after| VfsDirectoryCursor {
-                path: path.clone(),
-                mounts: table,
-                storage,
-                after,
-                directory,
-                backend,
-            })
+            candidates
+                .last_key_value()
+                .map(|(name, _)| VfsDirectoryCursor {
+                    path: path.clone(),
+                    mounts: table,
+                    after: name.clone(),
+                    backend,
+                })
         } else {
             None
         };
+        let entries = candidates.into_values().collect();
         Ok(DirPage {
             entries,
             continuation,

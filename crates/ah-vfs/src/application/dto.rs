@@ -5,6 +5,7 @@ mod instance;
 mod instance_config;
 mod mount;
 
+pub(crate) use entry::BackendDirectory;
 pub use entry::{
     CreateDirRequest, DirPage, DirQuery, EntryOrigin, EntryView, MoveEntryRequest, ReadFileRequest,
     RemoveEntryRequest, VfsDirectoryCursor, WriteFileRequest,
