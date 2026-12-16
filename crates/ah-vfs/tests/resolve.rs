@@ -11,9 +11,9 @@ use ah_vfs::resolve::{
     LookupPort, MAX_SYMLINK_EXPANSIONS, ResolveFailure, Resolver, SymlinkTraversal,
     prepare_link_target,
 };
-use ah_vfs_storage::adapter::{DirectoryIdentity, DirectorySelection, RenameDestination};
-use ah_vfs_storage::*;
 use std::{collections::BTreeMap, error::Error, sync::Arc};
+use vfs_contract::adapter::{DirectoryIdentity, DirectorySelection, RenameDestination};
+use vfs_contract::*;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -28,11 +28,11 @@ impl Node {
         Self::Link(LinkTarget::new(target.as_bytes().to_vec()))
     }
 
-    fn kind(&self) -> EntryType {
+    fn kind(&self) -> StorageKind {
         match self {
-            Self::Directory => EntryType::Directory,
-            Self::File => EntryType::file(None),
-            Self::Link(_) => EntryType::Symlink,
+            Self::Directory => StorageKind::directory(),
+            Self::File => StorageKind::file(),
+            Self::Link(_) => StorageKind::symlink(),
         }
     }
 }
@@ -76,7 +76,7 @@ fn listed_native_spellings_reopen_the_same_exact_slots() -> TestResult {
         "Report".as_bytes(),
         "e\u{301}".as_bytes(),
     ]
-    .map(EntryName::from_backend_bytes)
+    .map(vfs_contract::decode_entry_name)
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
     names.sort();
@@ -85,7 +85,7 @@ fn listed_native_spellings_reopen_the_same_exact_slots() -> TestResult {
         .map(|name| -> TestResult<Entry> {
             let child = directory.join(name)?;
             let node = namespace.nodes.get(&child).ok_or("native child")?;
-            Ok(Entry::new(child, node.kind(), None)?)
+            Ok(Entry::new(child, node.kind(), None, None)?)
         })
         .collect::<TestResult<Vec<_>>>()?;
     let bound = request.bind_selection(DirectorySelection::from_lookup(
@@ -93,7 +93,7 @@ fn listed_native_spellings_reopen_the_same_exact_slots() -> TestResult {
         DirectoryIdentity::from_bytes([1; 16]),
     ))?;
     let page = DirectoryPage::new(&bound, entries, false)?;
-    let cwd = StoragePath::parse("docs/report")?;
+    let cwd = StoragePath::try_from("docs/report")?;
     for (entry, expected) in
         page.entries()
             .iter()
@@ -115,7 +115,7 @@ impl Namespace {
     fn new(entries: impl IntoIterator<Item = (&'static str, Node)>) -> TestResult<Self> {
         let mut nodes = BTreeMap::from([(StoragePath::root(), Arc::new(Node::Directory))]);
         for (path, node) in entries {
-            nodes.insert(StoragePath::parse(path)?, Arc::new(node));
+            nodes.insert(StoragePath::try_from(path)?, Arc::new(node));
         }
         Ok(Self {
             generation: Arc::new(()),
@@ -130,7 +130,7 @@ impl Namespace {
             .nodes
             .get(&path)
             .ok_or_else(|| rejected(op, Rejection::NotFound))?;
-        let entry = Entry::new(path, node.kind(), None).map_err(|error| {
+        let entry = Entry::new(path, node.kind(), None, None).map_err(|error| {
             StorageError::without_effects(
                 op,
                 Failure::Contract(ContractViolation::InvalidEntry),
@@ -207,7 +207,7 @@ impl Namespace {
             )
             .and_then(|selected| selected.require_entry(op))
             .map_err(|error| ResolveFailure::from_error(&error))?;
-        lookup.check_existing_target(selected.entry.path(), selected.entry.entry_type())?;
+        lookup.check_existing_target(selected.entry.path(), selected.entry.storage_kind())?;
         Ok(selected.entry.path().clone())
     }
 
@@ -256,7 +256,7 @@ impl Namespace {
         let source_entry = backend
             .observe(&parent, source_address)
             .map_err(|error| ResolveFailure::from_error(&error))?;
-        let kind = source_entry.entry.entry_type();
+        let kind = source_entry.entry.storage_kind();
         source.check_existing_target(source_entry.entry.path(), kind)?;
 
         let (parent, name) = resolver
@@ -270,11 +270,12 @@ impl Namespace {
         let observation = match self.nodes.get(&address).map(|node| node.kind()) {
             None => ObservedDestination::Missing,
             Some(_) if source_entry.entry.path() == &address => ObservedDestination::SameSlot,
-            Some(EntryType::Directory)
-                if self
-                    .nodes
-                    .keys()
-                    .any(|child| child.parent().as_ref() == Some(&address)) =>
+            Some(kind)
+                if kind == StorageKind::directory()
+                    && self
+                        .nodes
+                        .keys()
+                        .any(|child| child.parent().as_ref() == Some(&address)) =>
             {
                 ObservedDestination::NonEmptyDirectory
             }
@@ -291,14 +292,14 @@ impl Namespace {
 }
 
 /// The destination observed within the same bound operation as the source.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum ObservedDestination {
     Missing,
     /// The same directory entry slot, identified by its parent identity and name.
     /// A different name for the same underlying object is a distinct slot.
     SameSlot,
     /// An occupied, distinct slot. A directory in this variant is empty.
-    Occupied(EntryType),
+    Occupied(StorageKind),
     NonEmptyDirectory,
 }
 
@@ -313,13 +314,13 @@ fn decide_destination(
     operand: &RenameOperand,
     source_address: &StoragePath,
     address: &StoragePath,
-    source: EntryType,
+    source: &StorageKind,
     destination: ObservedDestination,
 ) -> Result<RenameDecision, ResolveFailure> {
     let lookup = operand.lookups().1;
-    let canonical = match destination {
+    let canonical = match &destination {
         ObservedDestination::Missing => {
-            lookup.check_missing_target_shape(address, source == EntryType::Directory)?;
+            lookup.check_missing_target_shape(address, source == &StorageKind::directory())?;
             RenameDestination::Missing
         }
         ObservedDestination::SameSlot => {
@@ -331,7 +332,7 @@ fn decide_destination(
             RenameDestination::Occupied(kind)
         }
         ObservedDestination::NonEmptyDirectory => {
-            lookup.check_existing_target(address, EntryType::Directory)?;
+            lookup.check_existing_target(address, &StorageKind::directory())?;
             RenameDestination::NonEmptyDirectory
         }
     };
@@ -415,7 +416,7 @@ fn final_slot_atomic_rejects_same_type_replacements_before_the_effect() -> TestR
         (Node::link("before"), Node::link("after")),
     ] {
         let mut namespace = Namespace::new([("target", before)])?;
-        let path = StoragePath::parse("target")?;
+        let path = StoragePath::try_from("target")?;
         let stat = StatOperand::new(PathExpr::parse("/target")?, SymlinkAction::Preserve);
         let op = Operation::Remove;
         let directories = namespace.directories(&StoragePath::root(), op)?;
@@ -451,7 +452,7 @@ fn final_slot_atomic_rejects_same_type_replacements_before_the_effect() -> TestR
 #[test]
 fn an_observation_from_a_retired_generation_is_stale() -> TestResult {
     let mut namespace = Namespace::new([("target", Node::File)])?;
-    let path = StoragePath::parse("target")?;
+    let path = StoragePath::try_from("target")?;
     let bound = namespace.binding(path.clone(), Operation::Remove)?;
     namespace.generation = Arc::new(());
     let error = namespace
@@ -476,9 +477,9 @@ fn parent_navigation_does_not_skip_failed_prefixes_and_stays_inside_root() -> Te
     for (path, expected) in [
         ("missing/../target", Err(Rejection::NotFound.into())),
         ("file/../target", Err(Rejection::NotDirectory.into())),
-        ("dir/../target", Ok(StoragePath::parse("target")?)),
-        ("/../../target", Ok(StoragePath::parse("target")?)),
-        ("dir/back", Ok(StoragePath::parse("target")?)),
+        ("dir/../target", Ok(StoragePath::try_from("target")?)),
+        ("/../../target", Ok(StoragePath::try_from("target")?)),
+        ("dir/back", Ok(StoragePath::try_from("target")?)),
     ] {
         let read = ReadOperand::new(PathExpr::parse(path)?, ReadRange::FULL);
         assert_eq!(
@@ -506,9 +507,9 @@ fn expanded_links_keep_intermediate_final_and_trailing_slash_rules() -> TestResu
     for (path, final_link, expected) in [
         ("alias/file", follow, Err(ResolveFailure::SymlinkNotAllowed)),
         ("nested", follow, Err(ResolveFailure::SymlinkNotAllowed)),
-        ("end", follow, Ok(StoragePath::parse("dir/file")?)),
-        ("end", preserve, Ok(StoragePath::parse("end")?)),
-        ("alias/", follow, Ok(StoragePath::parse("dir")?)),
+        ("end", follow, Ok(StoragePath::try_from("dir/file")?)),
+        ("end", preserve, Ok(StoragePath::try_from("end")?)),
+        ("alias/", follow, Ok(StoragePath::try_from("dir")?)),
         ("alias/", preserve, Err(Rejection::NotDirectory.into())),
         ("end/", follow, Err(Rejection::NotDirectory.into())),
         ("target_slash", follow, Err(Rejection::NotDirectory.into())),
@@ -523,7 +524,7 @@ fn expanded_links_keep_intermediate_final_and_trailing_slash_rules() -> TestResu
     let stat = StatOperand::new(PathExpr::parse("nested")?, follow);
     assert_eq!(
         fs.select(stat.lookup(), &root, IntermediateSymlinks::default())?,
-        StoragePath::parse("dir/file")?,
+        StoragePath::try_from("dir/file")?,
     );
     Ok(())
 }
@@ -546,7 +547,7 @@ fn cycles_exhaust_the_budget_and_dangling_links_cannot_create_their_targets() ->
         let read_link = StatOperand::new(PathExpr::parse(path)?, SymlinkAction::Preserve);
         assert_eq!(
             fs.select(read_link.lookup(), &root, links)?,
-            StoragePath::parse(path)?
+            StoragePath::try_from(path)?
         );
     }
 
@@ -559,7 +560,7 @@ fn cycles_exhaust_the_budget_and_dangling_links_cannot_create_their_targets() ->
             .ok_or("dangling link must fail")?;
         assert_eq!(error.failure(), Failure::Rejected(Rejection::NotFound));
         assert_eq!(error.outcome(), MutationOutcome::Unchanged);
-        assert!(!fs.nodes.contains_key(&StoragePath::parse("missing")?));
+        assert!(!fs.nodes.contains_key(&StoragePath::try_from("missing")?));
     }
     Ok(())
 }
@@ -581,11 +582,11 @@ fn recursive_creation_reports_known_partial_effects_separately_from_failure() ->
         assert_eq!(error.outcome(), outcome);
         assert!(matches!(
             fs.nodes
-                .get(&StoragePath::parse("created")?)
+                .get(&StoragePath::try_from("created")?)
                 .map(Arc::as_ref),
             Some(Node::Directory)
         ));
-        assert!(!fs.nodes.contains_key(&StoragePath::parse("file/child")?));
+        assert!(!fs.nodes.contains_key(&StoragePath::try_from("file/child")?));
     }
     Ok(())
 }
@@ -593,7 +594,7 @@ fn recursive_creation_reports_known_partial_effects_separately_from_failure() ->
 #[test]
 fn recursive_creation_does_not_claim_a_competing_operations_effect() -> TestResult {
     let mut fs = Namespace::new([("file", Node::File)])?;
-    let parent = StoragePath::parse("competing")?;
+    let parent = StoragePath::try_from("competing")?;
     fs.competing_creation = Some(parent.clone());
     let request = CreateDirectoryOperand::new(
         PathExpr::parse("competing/../file/child")?,
@@ -625,7 +626,10 @@ fn recursive_creation_includes_effects_when_final_verification_fails() -> TestRe
         .ok_or("expected verification failure")?;
     assert_eq!(error.failure(), Failure::Rejected(Rejection::Conflict));
     assert_eq!(error.outcome(), MutationOutcome::Unknown);
-    assert!(fs.nodes.contains_key(&StoragePath::parse("parent/child")?));
+    assert!(
+        fs.nodes
+            .contains_key(&StoragePath::try_from("parent/child")?)
+    );
     Ok(())
 }
 
@@ -640,7 +644,7 @@ fn rename_checks_resolved_slots_before_replacement_emptiness() -> TestResult {
         ("work/busy/child", Node::File),
         ("work/empty", Node::Directory),
     ])?;
-    let cwd = StoragePath::parse("work")?;
+    let cwd = StoragePath::try_from("work")?;
     for (destination, mode, expected) in [
         (
             "alias/./source/",
@@ -689,7 +693,7 @@ fn rename_checks_resolved_slots_before_replacement_emptiness() -> TestResult {
 
 #[test]
 fn directory_creation_has_one_existing_target_policy_for_each_mode() -> TestResult {
-    let address = StoragePath::parse("dir")?;
+    let address = StoragePath::try_from("dir")?;
     let operand = PathExpr::parse("dir")?;
     let single_request = CreateDirectoryOperand::new(operand.clone(), CreateDirectoryMode::Single);
     let recursive_request = CreateDirectoryOperand::new(operand, CreateDirectoryMode::Recursive);
@@ -703,22 +707,22 @@ fn directory_creation_has_one_existing_target_policy_for_each_mode() -> TestResu
     );
     for (entry_type, single, recursive) in [
         (
-            EntryType::Directory,
+            StorageKind::directory(),
             Err(Rejection::AlreadyExists.into()),
             Ok(()),
         ),
         (
-            EntryType::file(Some(0)),
+            StorageKind::file(),
             Err(Rejection::AlreadyExists.into()),
             Err(Rejection::NotDirectory.into()),
         ),
         (
-            EntryType::Symlink,
+            StorageKind::symlink(),
             Err(Rejection::AlreadyExists.into()),
             Err(Rejection::NotDirectory.into()),
         ),
         (
-            EntryType::Other,
+            StorageKind::try_from("test:special")?,
             Err(Rejection::AlreadyExists.into()),
             Err(Rejection::NotDirectory.into()),
         ),
@@ -726,13 +730,13 @@ fn directory_creation_has_one_existing_target_policy_for_each_mode() -> TestResu
         assert_eq!(
             single_request
                 .lookup()
-                .check_existing_target(&address, entry_type),
+                .check_existing_target(&address, &entry_type),
             single
         );
         assert_eq!(
             recursive_request
                 .lookup()
-                .check_existing_target(&address, entry_type),
+                .check_existing_target(&address, &entry_type),
             recursive
         );
     }
@@ -742,9 +746,9 @@ fn directory_creation_has_one_existing_target_policy_for_each_mode() -> TestResu
 #[test]
 fn file_and_entry_operations_use_different_final_link_policies() -> TestResult {
     let path = PathExpr::parse("link")?;
-    let link = StoragePath::parse("work/link")?;
-    let target = StoragePath::parse("work/target")?;
-    let file = EntryType::file(None);
+    let link = StoragePath::try_from("work/link")?;
+    let target = StoragePath::try_from("work/target")?;
+    let file = &StorageKind::file();
     let read = ReadOperand::new(path.clone(), ReadRange::FULL);
     let link_lookup = StatOperand::new(path.clone(), SymlinkAction::Preserve);
     let read_link = ReadLinkRequest::new(link.clone());
@@ -759,13 +763,13 @@ fn file_and_entry_operations_use_different_final_link_policies() -> TestResult {
         link_lookup.lookup().final_symlink(),
         SymlinkAction::Preserve
     );
-    assert_eq!(read_link.check_target(EntryType::Symlink), Ok(()));
+    assert_eq!(read_link.check_target(&StorageKind::symlink()), Ok(()));
     assert_eq!(read_link.check_target(file), Err(Rejection::NotSymlink));
     assert_eq!(remove.lookup().final_symlink(), SymlinkAction::Preserve);
     assert_eq!(
         remove
             .lookup()
-            .check_existing_target(&link, EntryType::Symlink),
+            .check_existing_target(&link, &StorageKind::symlink()),
         Ok(())
     );
 
@@ -773,7 +777,7 @@ fn file_and_entry_operations_use_different_final_link_policies() -> TestResult {
     assert_eq!(
         slash
             .lookup()
-            .check_existing_target(&link, EntryType::Symlink),
+            .check_existing_target(&link, &StorageKind::symlink()),
         Err(Rejection::NotDirectory.into())
     );
     Ok(())
@@ -781,8 +785,8 @@ fn file_and_entry_operations_use_different_final_link_policies() -> TestResult {
 
 #[test]
 fn destination_rules_apply_to_absent_and_existing_entries() -> TestResult {
-    let file = EntryType::file(None);
-    let address = StoragePath::parse("work/dest")?;
+    let file = &StorageKind::file();
+    let address = StoragePath::try_from("work/dest")?;
     let create = WriteOperand::new(
         PathExpr::parse("dest")?,
         WriteMode::CreateNew,
@@ -808,13 +812,13 @@ fn destination_rules_apply_to_absent_and_existing_entries() -> TestResult {
         PathExpr::parse("dest/")?,
         RenameMode::Replace,
     )?;
-    let source_address = StoragePath::parse("src")?;
+    let source_address = StoragePath::try_from("src")?;
     assert_eq!(
         decide_destination(
             &rename,
             &source_address,
             &address,
-            EntryType::Directory,
+            &StorageKind::directory(),
             ObservedDestination::Missing
         ),
         Ok(RenameDecision::Move)
@@ -845,7 +849,7 @@ fn destination_rules_apply_to_absent_and_existing_entries() -> TestResult {
             &source_address,
             &address,
             file,
-            ObservedDestination::Occupied(EntryType::Directory)
+            ObservedDestination::Occupied(StorageKind::directory())
         ),
         Err(Rejection::IsDirectory.into())
     );
@@ -857,8 +861,8 @@ fn effective_suffix_controls_link_policy_even_after_expansion() -> TestResult {
     let path = PathExpr::parse("/a//link/")?;
     let stat = StatOperand::new(path.clone(), SymlinkAction::Preserve);
     let read = ReadOperand::new(path, ReadRange::FULL);
-    let parent = StoragePath::parse("a")?;
-    let link_address = parent.join(&EntryName::parse("link")?)?;
+    let parent = StoragePath::try_from("a")?;
+    let link_address = parent.join(&EntryName::try_from("link")?)?;
     let mut links = SymlinkTraversal::new(IntermediateSymlinks::Reject);
     assert_eq!(
         links.encounter(stat.lookup(), &[]),
@@ -866,7 +870,7 @@ fn effective_suffix_controls_link_policy_even_after_expansion() -> TestResult {
     );
     assert_eq!(
         stat.lookup()
-            .check_existing_target(&link_address, EntryType::Symlink),
+            .check_existing_target(&link_address, &StorageKind::symlink()),
         Err(Rejection::NotDirectory.into())
     );
 
@@ -898,7 +902,7 @@ fn effective_suffix_controls_link_policy_even_after_expansion() -> TestResult {
     );
     assert_eq!(
         read.lookup()
-            .check_existing_target(&StoragePath::root(), EntryType::Directory),
+            .check_existing_target(&StoragePath::root(), &StorageKind::directory()),
         Err(Rejection::IsDirectory.into())
     );
     Ok(())
@@ -961,7 +965,9 @@ fn link_target_bytes_are_lossless_and_following_checks_expanded_length() -> Test
         "/Report/../e\u{301}/"
     );
 
-    let directory = StoragePath::parse(&"d".repeat(MAX_PATH_BYTES - 4))?;
+    let directory = StoragePath::try_from(
+        (format!("{}/", "d".repeat(255)).repeat(15) + &"d".repeat(254 - 4) + "/z").as_str(),
+    )?;
     let target = LinkTarget::new(b"a/".to_vec());
     let suffix = PathExpr::parse("b")?;
     let prepared = prepare_link_target(&target, &directory, suffix.components())?;
@@ -977,7 +983,9 @@ fn link_target_bytes_are_lossless_and_following_checks_expanded_length() -> Test
         prepare_link_target(&target, &directory, long_suffix.components()),
         too_long
     );
-    let full = StoragePath::parse(&"d".repeat(MAX_PATH_BYTES))?;
+    let full = StoragePath::try_from(
+        (format!("{}/", "d".repeat(255)).repeat(15) + &"d".repeat(254) + "/z").as_str(),
+    )?;
     assert_eq!(
         prepare_link_target(&LinkTarget::new(b"..".to_vec()), &full, &[]),
         too_long
@@ -1004,7 +1012,7 @@ fn link_target_bytes_are_lossless_and_following_checks_expanded_length() -> Test
 #[test]
 fn creation_policy_distinguishes_operand_names_from_dangling_targets() -> TestResult {
     let path = PathExpr::parse("prefix/../new/")?;
-    let address = StoragePath::parse("prefix")?;
+    let address = StoragePath::try_from("prefix")?;
     let single = CreateDirectoryOperand::new(path.clone(), CreateDirectoryMode::Single);
     let recursive = CreateDirectoryOperand::new(path, CreateDirectoryMode::Recursive);
     for (request, intermediate) in [

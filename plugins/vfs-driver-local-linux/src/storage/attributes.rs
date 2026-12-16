@@ -1,12 +1,12 @@
 //! POSIX mode bits and bounded xattrs on entries selected by the shared lookup.
 use super::{fs, lookup};
 use crate::driver::LinuxLocalDriver;
-use ah_vfs_storage::{
-    AttributeAction, AttributeRequest, AttributeResult, BackendFailure, Entry, EntryType, Failure,
-    Operation, Permissions, Rejection, StorageError, XattrList, XattrName, XattrWriteMode,
-};
 use rustix::fs::{self as native, AtFlags, CWD, Mode, XattrFlags};
 use rustix::io::Errno;
+use vfs_contract::{
+    AttributeAction, AttributeRequest, AttributeResult, BackendFailure, Entry, Failure, Operation,
+    Permissions, Rejection, StorageError, XattrList, XattrName, XattrWriteMode,
+};
 
 const MAX_NATIVE_XATTR_BYTES: usize = 64 * 1024;
 
@@ -33,10 +33,7 @@ pub(super) fn execute(
                 )
             });
     }
-    if !matches!(
-        entry.entry_type(),
-        EntryType::Directory | EntryType::File { .. }
-    ) {
+    if !entry.is_directory() && !entry.is_file() {
         // These operations have no supported handle-based implementation for
         // the selected link or special entry. Never operate on its referent.
         return Err(rejected(op, Rejection::Unsupported));

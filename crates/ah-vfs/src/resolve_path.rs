@@ -1,7 +1,8 @@
 //! Path operands, before any directory or symbolic link is looked up.
-use ah_vfs_storage::{EntryName, MAX_PATH_BYTES, NameError, Rejection, StoragePath};
 use std::{fmt, str::FromStr};
 use thiserror::Error;
+use vfs_contract::StoragePathExt;
+use vfs_contract::{EntryName, EntryNameError, MAX_PATH_BYTES, Rejection, StoragePath};
 
 /// Raw operand bound, including an optional leading and trailing slash in
 /// addition to the maximum length of a selected instance-relative address.
@@ -32,7 +33,7 @@ pub enum PathExprError {
     #[error("path operand exceeds the UTF-8 byte limit")]
     TooLong,
     #[error("path operand contains an invalid name")]
-    InvalidName(#[from] NameError),
+    InvalidName(#[from] EntryNameError),
 }
 
 /// A nonempty, instance-scoped path operand. A leading slash selects the
@@ -72,7 +73,7 @@ impl PathExpr {
             components.push(match component {
                 "." => PathComponent::CurrentDirectory,
                 ".." => PathComponent::ParentDirectory,
-                name => PathComponent::Name(EntryName::parse(name)?),
+                name => PathComponent::Name(EntryName::try_from(name)?),
             });
         }
 
@@ -240,13 +241,15 @@ mod tests {
         );
         assert_eq!(
             PathExpr::parse("dir/a\0b"),
-            Err(PathExprError::InvalidName(NameError::ForbiddenCharacter))
+            Err(PathExprError::InvalidName(EntryNameError::ForbiddenChar(
+                '\0'
+            )))
         );
     }
 
     #[test]
     fn full_length_address_accepts_both_anchor_and_directory_slash() -> Result<(), PathExprError> {
-        let name = "a".repeat(MAX_PATH_BYTES);
+        let name = format!("{}/", "a".repeat(255)).repeat(15) + &"a".repeat(254) + "/z";
         let path = PathExpr::parse(&format!("/{name}/"))?;
         assert_eq!(path.start(), LookupStart::InstanceRoot);
         assert!(path.requires_directory());

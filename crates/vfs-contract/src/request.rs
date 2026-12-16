@@ -1,5 +1,5 @@
 //! Validated requests and operation identities. Execution and streams live in ports.
-use super::{EntryType, Rejection, StoragePath};
+use super::{Rejection, StorageKind, StoragePath};
 use getset::{CopyGetters, Getters};
 use std::fmt;
 use thiserror::Error;
@@ -196,8 +196,8 @@ impl ReadLinkRequest {
     }
 
     /// Require the observed entry to be a symbolic link.
-    pub fn check_target(&self, kind: EntryType) -> Result<(), Rejection> {
-        if kind == EntryType::Symlink {
+    pub fn check_target(&self, kind: &StorageKind) -> Result<(), Rejection> {
+        if kind == &StorageKind::symlink() {
             Ok(())
         } else {
             Err(Rejection::NotSymlink)
@@ -233,7 +233,7 @@ impl ReadRequest {
     }
 
     /// Reject directories separately from other non-file entries.
-    pub fn check_target(&self, kind: EntryType) -> Result<(), Rejection> {
+    pub fn check_target(&self, kind: &StorageKind) -> Result<(), Rejection> {
         check_regular_file(kind)
     }
 }
@@ -296,7 +296,7 @@ impl WriteRequest {
     }
 
     /// Allow absence in either mode. An occupied create-new slot always fails first.
-    pub fn check_target(&self, observed: Option<EntryType>) -> Result<(), Rejection> {
+    pub fn check_target(&self, observed: Option<&StorageKind>) -> Result<(), Rejection> {
         match observed {
             None => Ok(()),
             Some(_) if self.mode == WriteMode::CreateNew => Err(Rejection::AlreadyExists),
@@ -305,11 +305,14 @@ impl WriteRequest {
     }
 }
 
-fn check_regular_file(kind: EntryType) -> Result<(), Rejection> {
-    match kind {
-        EntryType::File { .. } => Ok(()),
-        EntryType::Directory => Err(Rejection::IsDirectory),
-        EntryType::Symlink | EntryType::Other => Err(Rejection::NotRegularFile),
+/// Apply the regular-file rule consistently during resolution and execution.
+pub fn check_regular_file(kind: &StorageKind) -> Result<(), Rejection> {
+    if kind == &StorageKind::file() {
+        Ok(())
+    } else if kind == &StorageKind::directory() {
+        Err(Rejection::IsDirectory)
+    } else {
+        Err(Rejection::NotRegularFile)
     }
 }
 
@@ -339,7 +342,7 @@ impl CreateDirectoryRequest {
     }
 
     /// Require the destination to be absent.
-    pub fn check_target(&self, observed: Option<EntryType>) -> Result<(), Rejection> {
+    pub fn check_target(&self, observed: Option<&StorageKind>) -> Result<(), Rejection> {
         match observed {
             None => Ok(()),
             Some(_) => Err(Rejection::AlreadyExists),
@@ -409,8 +412,8 @@ impl RemoveRequest {
     }
 
     /// Check category agreement. The executor separately checks directory emptiness.
-    pub fn check_target(&self, kind: EntryType) -> Result<(), Rejection> {
-        match (self.kind, kind == EntryType::Directory) {
+    pub fn check_target(&self, kind: &StorageKind) -> Result<(), Rejection> {
+        match (self.kind, kind == &StorageKind::directory()) {
             (RemoveKind::NonDirectory, true) => Err(Rejection::IsDirectory),
             (RemoveKind::EmptyDirectory, false) => Err(Rejection::NotDirectory),
             _ => Ok(()),
@@ -429,11 +432,11 @@ pub enum RenameMode {
 
 /// The observation at a distinct rename destination.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RenameDestination {
+pub enum RenameDestination<'a> {
     /// No destination exists.
     Missing,
     /// A directory in this variant is empty.
-    Occupied(EntryType),
+    Occupied(&'a StorageKind),
     /// An occupied directory with at least one child.
     NonEmptyDirectory,
 }
@@ -494,16 +497,19 @@ impl RenameRequest {
     /// Check existence policy before category compatibility and directory emptiness.
     pub fn decide_destination(
         &self,
-        source: EntryType,
-        destination: RenameDestination,
+        source: &StorageKind,
+        destination: RenameDestination<'_>,
     ) -> Result<(), Rejection> {
         let kind = match destination {
             RenameDestination::Missing => return Ok(()),
             _ if self.mode == RenameMode::NoReplace => return Err(Rejection::AlreadyExists),
             RenameDestination::Occupied(kind) => kind,
-            RenameDestination::NonEmptyDirectory => EntryType::Directory,
+            RenameDestination::NonEmptyDirectory => &StorageKind::directory(),
         };
-        match (source == EntryType::Directory, kind == EntryType::Directory) {
+        match (
+            source == &StorageKind::directory(),
+            kind == &StorageKind::directory(),
+        ) {
             (true, false) => Err(Rejection::NotDirectory),
             (false, true) => Err(Rejection::IsDirectory),
             _ if destination == RenameDestination::NonEmptyDirectory => {

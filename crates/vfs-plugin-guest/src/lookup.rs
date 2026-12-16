@@ -1,7 +1,5 @@
 use crate::api::{ErrorContext, Result};
-use ah_vfs_storage::{
-    ContractViolation, Entry, EntryType, Failure, Operation, Rejection, StoragePath,
-};
+use vfs_contract::{ContractViolation, Entry, Failure, Operation, Rejection, StoragePath};
 
 /// Scope-local observations for addressable namespaces. The version value
 /// identifies the selected object and can be used for a conditional effect.
@@ -27,13 +25,13 @@ impl<T: PartialEq> DirectBindings<T> {
             .map(|(entry, value)| (entry, value))
             .ok_or_else(|| {
                 self.context
-                    .failure(Failure::Backend(ah_vfs_storage::BackendFailure::Stale))
+                    .failure(Failure::Backend(vfs_contract::BackendFailure::Stale))
             })
     }
 
-    pub fn child_path(&self, parent: u64, name: &ah_vfs_storage::EntryName) -> Result<StoragePath> {
+    pub fn child_path(&self, parent: u64, name: &vfs_contract::EntryName) -> Result<StoragePath> {
         let (parent, _) = self.get(parent)?;
-        if parent.entry_type() != EntryType::Directory {
+        if !parent.is_directory() {
             return Err(self
                 .context
                 .failure(Failure::Rejected(Rejection::NotDirectory)));
@@ -64,7 +62,10 @@ impl<T: PartialEq> DirectBindings<T> {
                 }
                 if let Some(index) = previous {
                     let (expected, version) = &self.observations[index];
-                    if expected.entry_type() != entry.entry_type() || *version != value {
+                    if expected.storage_kind() != entry.storage_kind()
+                        || expected.size() != entry.size()
+                        || *version != value
+                    {
                         return Err(conflict());
                     }
                     return Ok(((index + 1) as u64, entry));
@@ -129,7 +130,8 @@ impl<T: PartialEq> DirectBindings<T> {
                 }
             })?;
             if entry.path() != current.path()
-                || entry.entry_type() != current.entry_type()
+                || entry.storage_kind() != current.storage_kind()
+                || entry.size() != current.size()
                 || *version != current_version
             {
                 return Err(conflict());
@@ -148,14 +150,14 @@ fn is_missing(error: &crate::api::Failure) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ah_vfs_storage::MutationOutcome;
+    use vfs_contract::{MutationOutcome, StorageKind};
 
     #[test]
     fn verification_treats_a_non_directory_ancestor_as_conflict()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut bindings = DirectBindings::new(Operation::Remove);
-        let address = StoragePath::parse("parent/file")?;
-        let entry = Entry::new(address.clone(), EntryType::file(None), None)?;
+        let address = StoragePath::try_from("parent/file")?;
+        let entry = Entry::new(address.clone(), StorageKind::file(), None, None)?;
         bindings.observe(address, Ok((entry, ())))?;
 
         let error = bindings

@@ -415,7 +415,7 @@ fn restoration_cannot_bypass_driver_policies_in_any_row_order() -> TestResult {
 
 #[test]
 fn storage_addresses_validate_only_the_suffix_after_namespace_resolution() -> TestResult {
-    use ah_vfs_storage::{PathError, StoragePath};
+    use vfs_contract::{StoragePath, StoragePathError};
 
     let mut table = MountTable::new(mount("/", "builtin.local", true)?)?;
     table.insert(mount("/cloud:archive", "builtin.local", true)?, policy)?;
@@ -429,7 +429,10 @@ fn storage_addresses_validate_only_the_suffix_after_namespace_resolution() -> Te
     ] {
         let path = VirtualPath::parse(virtual_path)?;
         let resolved = table.resolve(&path)?;
-        assert_eq!(resolved.storage_path()?, StoragePath::parse(storage_path)?);
+        assert_eq!(
+            resolved.storage_path()?,
+            StoragePath::try_from(storage_path)?
+        );
         assert_eq!(resolved.relative_path(), storage_path);
     }
     for virtual_path in [
@@ -441,7 +444,7 @@ fn storage_addresses_validate_only_the_suffix_after_namespace_resolution() -> Te
         let resolved = table.resolve(&path)?;
         assert!(matches!(
             resolved.storage_path(),
-            Err(PathError::InvalidComponent(_))
+            Err(StoragePathError::InvalidComponent(_))
         ));
     }
     // The converted address owns its data independently of both table and request.

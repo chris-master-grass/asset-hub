@@ -1,5 +1,6 @@
 //! Live, bounded directory enumeration with validated requests and responses.
-use super::{Entry, EntryName, EntryType, Operation, Rejection, StoragePath};
+use super::{Entry, EntryName, Operation, Rejection, StorageKind, StoragePath};
+use crate::StoragePathExt;
 use getset::{CopyGetters, Getters};
 use thiserror::Error;
 
@@ -117,7 +118,7 @@ impl DirectoryCursor {
     pub fn from_checkpoint(
         selection: DirectorySelection,
         after: EntryName,
-    ) -> Result<Self, super::PathError> {
+    ) -> Result<Self, super::StoragePathError> {
         selection.address().join(&after)?;
         Ok(Self { selection, after })
     }
@@ -157,8 +158,8 @@ impl ListRequest {
     }
 
     /// Reject a non-directory before opening a page.
-    pub fn check_target(&self, kind: EntryType) -> Result<(), Rejection> {
-        if kind.is_directory() {
+    pub fn check_target(&self, kind: &StorageKind) -> Result<(), Rejection> {
+        if kind == &StorageKind::directory() {
             Ok(())
         } else {
             Err(Rejection::NotDirectory)

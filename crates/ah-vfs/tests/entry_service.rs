@@ -1,5 +1,5 @@
 use ah_vfs::application::mount_runtime::MountRuntime;
-use ah_vfs_storage::{ContractViolation, Failure, Operation, Rejection, StorageError};
+use vfs_contract::{ContractViolation, Failure, Operation, Rejection, StorageError};
 mod common;
 
 use ah_vfs::application::driver_catalog::DriverCatalog;
@@ -11,8 +11,8 @@ use ah_vfs::application::service::{EntryService, MountService};
 use ah_vfs::domain::namespace::{ChildMountPolicy, VirtualPath};
 use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
 use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
-use ah_vfs_storage::{
-    BackendFailure, DirectoryPage, Entry, EntryType, PageSize, StoragePath,
+use vfs_contract::{
+    BackendFailure, DirectoryPage, Entry, PageSize, StorageKind, StoragePath,
     adapter::{BoundListRequest, DirectoryIdentity, DirectorySelection},
 };
 
@@ -39,8 +39,8 @@ struct TestDriver {
     info: DriverInfo,
     response: Response,
 }
-fn test_capabilities() -> ah_vfs_storage::Capabilities {
-    ah_vfs_storage::Capabilities::default()
+fn test_capabilities() -> vfs_contract::Capabilities {
+    vfs_contract::Capabilities::default()
         .with_stat(true)
         .with_list(true)
 }
@@ -81,7 +81,7 @@ fn invalid_metadata(
 }
 
 impl Storage for TestStorage {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         test_capabilities()
     }
 
@@ -105,7 +105,7 @@ impl Storage for TestStorage {
 
     fn resume_directory<'a>(
         &'a self,
-        _: &'a ah_vfs_storage::DirectoryCursor,
+        _: &'a vfs_contract::DirectoryCursor,
     ) -> StorageFuture<'a, DirectorySelection> {
         Box::pin(async { Ok(common::TestLookup::selection()) })
     }
@@ -116,7 +116,7 @@ impl Storage for TestStorage {
                 self.retired.store(true, Ordering::Relaxed);
             }
             if matches!(self.response, Response::WrongBinding) {
-                let request = ah_vfs_storage::ListRequest::new(StoragePath::root(), bound.size());
+                let request = vfs_contract::ListRequest::new(StoragePath::root(), bound.size());
                 let wrong = DirectorySelection::from_lookup(
                     StoragePath::root(),
                     DirectoryIdentity::from_bytes([2; 16]),
@@ -134,7 +134,7 @@ impl Storage for TestStorage {
             let first;
             let bound = if matches!(&self.response, Response::RepeatedFirstPage(repeat) if repeat.load(Ordering::Relaxed))
             {
-                first = ah_vfs_storage::ListRequest::new(
+                first = vfs_contract::ListRequest::new(
                     bound.selection().address().clone(),
                     bound.size(),
                 )
@@ -151,9 +151,9 @@ impl Storage for TestStorage {
             let entries = names
                 .next()
                 .map(|name| {
-                    let path = StoragePath::parse(name)
+                    let path = StoragePath::try_from(name)
                         .map_err(|cause| invalid_metadata(Operation::List, cause))?;
-                    Entry::new(path, EntryType::file(Some(1)), None)
+                    Entry::new(path, StorageKind::file(), Some(1), None)
                         .map_err(|cause| invalid_metadata(Operation::List, cause))
                 })
                 .transpose()?
@@ -212,13 +212,13 @@ async fn resolves_the_deepest_driver_instance_and_maps_metadata_to_virtual_paths
         .stat_entry(&VirtualPath::parse("/docs/inside")?)
         .await?;
     assert_eq!(entry.path.as_str(), "/docs/inside");
-    assert_eq!(entry.kind, EntryType::file(Some(42)));
+    assert_eq!(entry.size(), Some(42));
     assert_eq!(
         files
             .stat_entry(&VirtualPath::parse("/docs-old")?)
             .await?
-            .kind,
-        EntryType::file(Some(7))
+            .size(),
+        Some(7)
     );
     Ok(())
 }
@@ -308,7 +308,7 @@ async fn virtual_cursor_rejects_a_retired_instance() -> TestResult {
 async fn adapter_must_resume_the_directory_requested_by_the_cursor() -> TestResult {
     use ah_vfs::resolve::StorageOperations;
     use ah_vfs::resolve::operand::{ListOperand, ListOperandTarget};
-    use ah_vfs_storage::{DirectoryCursor, EntryName, MutationOutcome};
+    use vfs_contract::{DirectoryCursor, EntryName, MutationOutcome};
 
     let storage = TestStorage {
         instance: InstanceId::parse("root")?,
@@ -320,7 +320,7 @@ async fn adapter_must_resume_the_directory_requested_by_the_cursor() -> TestResu
             StoragePath::root(),
             DirectoryIdentity::from_bytes([2; 16]),
         ),
-        EntryName::parse("a")?,
+        EntryName::try_from("a")?,
     )?;
     let request = ListOperand::new(ListOperandTarget::Continue(cursor), PageSize::DEFAULT);
     let error = storage
@@ -354,7 +354,7 @@ async fn repeated_first_page_is_rejected_by_direct_and_mounted_listing() -> Test
     use ah_vfs::resolve::StorageOperations;
     use ah_vfs::resolve::operand::{ListOperand, ListOperandTarget};
     use ah_vfs::resolve::path::PathExpr;
-    use ah_vfs_storage::{DirectoryPageError, MutationOutcome};
+    use vfs_contract::{DirectoryPageError, MutationOutcome};
 
     let repeat = Arc::new(AtomicBool::new(true));
     let response = Response::RepeatedFirstPage(repeat.clone());
@@ -429,19 +429,19 @@ async fn mount_points_and_synthetic_dirs_keep_distinct_namespace_behavior() -> T
     let ancestor = VirtualPath::parse("/docs")?;
     let root = files.stat_entry(&VirtualPath::root()).await?;
     assert_eq!(root.origin, EntryOrigin::MountPoint { enabled: true });
-    assert_eq!(root.kind, EntryType::Directory);
+    assert_eq!(root.storage_kind(), &StorageKind::directory());
     let synthetic = files.stat_entry(&ancestor).await?;
     assert_eq!(synthetic.origin, EntryOrigin::SyntheticDir);
-    assert_eq!(synthetic.kind, EntryType::Directory);
+    assert_eq!(synthetic.storage_kind(), &StorageKind::directory());
     let leaf = files.stat_entry(&nested).await?;
     assert_eq!(leaf.origin, EntryOrigin::MountPoint { enabled: true });
-    assert_eq!(leaf.kind, EntryType::Directory);
+    assert_eq!(leaf.storage_kind(), &StorageKind::directory());
 
     for path in [VirtualPath::root(), ancestor.clone(), nested.clone()] {
         let error = files
             .read_file(ReadFileRequest {
                 path: path.clone(),
-                range: ah_vfs_storage::ReadRange::new(0, None)?,
+                range: vfs_contract::ReadRange::new(0, None)?,
             })
             .await
             .err()
@@ -471,13 +471,62 @@ async fn mount_points_and_synthetic_dirs_keep_distinct_namespace_behavior() -> T
     let error = files
         .read_file(ReadFileRequest {
             path: nested,
-            range: ah_vfs_storage::ReadRange::new(0, None)?,
+            range: vfs_contract::ReadRange::new(0, None)?,
         })
         .await
         .err()
         .ok_or("disabled mount")?;
     assert!(matches!(error,
         EntryError::Table(ah_vfs::domain::namespace::MountTableError::Disabled(id)) if id == mounted.id
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn logical_subtypes_preserve_file_metadata_and_are_consistent_across_views() -> TestResult {
+    use vfs_entry::{EntryType, EntryTypeRegistry};
+    let (files, _mounts) = services(Response::Normal).await?;
+    let image = EntryType::try_from("media:image")?;
+    let png = EntryType::try_from("media:png")?;
+    let mut types = EntryTypeRegistry::builder();
+    types.register(png.clone(), image.clone());
+    types.register(image.clone(), EntryType::file());
+    let selected = png.clone();
+    let files = files.with_entry_types(types, move |path, _| {
+        (path.as_str() == "/a").then(|| selected.clone())
+    })?;
+    let view = files.stat_entry(&VirtualPath::parse("/a")?).await?;
+    assert_eq!(view.entry_type(), &png);
+    assert_eq!(view.storage_kind(), &StorageKind::file());
+    assert_eq!(view.size(), Some(7));
+    assert!(files.entry_types().is_a(view.entry_type(), &image)?);
+    let page = files
+        .list_entries(&VirtualPath::root(), DirQuery::default())
+        .await?;
+    assert_eq!(page.entries[0].entry_type(), &png);
+    assert_eq!(page.entries[1].entry_type(), &EntryType::file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_or_cross_tree_classification_fails_explicitly() -> TestResult {
+    use vfs_entry::{EntryType, EntryTypeRegistry};
+    let (files, _mounts) = services(Response::Normal).await?;
+    let unknown = EntryType::try_from("media:unknown")?;
+    let files = files.with_entry_types(EntryTypeRegistry::builder(), move |path, _| {
+        Some(if path.as_str() == "/a" {
+            unknown.clone()
+        } else {
+            EntryType::directory()
+        })
+    })?;
+    assert!(matches!(
+        files.stat_entry(&VirtualPath::parse("/a")?).await,
+        Err(EntryError::Classification { .. })
+    ));
+    assert!(matches!(
+        files.stat_entry(&VirtualPath::parse("/b")?).await,
+        Err(EntryError::WrongStorageKind { .. })
     ));
     Ok(())
 }

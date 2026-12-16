@@ -1,7 +1,7 @@
 //! Windows handle operations. Namespace mutations never fall back to copy/delete
 //! or re-resolve an absolute path after opening the parent directory.
 use super::{TEMP_PREFIX, fs};
-use ah_vfs_storage::{BackendFailure, Failure, Operation, Rejection, StorageError};
+use vfs_contract::{BackendFailure, Failure, Operation, Rejection, StorageError};
 
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions, OpenOptionsExt};

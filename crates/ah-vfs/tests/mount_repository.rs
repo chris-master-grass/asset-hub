@@ -161,7 +161,7 @@ fn catalog() -> Result<Arc<DriverCatalog>, Box<dyn std::error::Error>> {
             &mut catalog,
             common::managed(Arc::new(UnopenedDriver {
                 info: DriverInfo::builder()
-                    .capabilities(ah_vfs_storage::Capabilities::default())
+                    .capabilities(vfs_contract::Capabilities::default())
                     .key(DriverKey::parse(key)?)
                     .name(key.into())
                     .version(semver::Version::new(0, 1, 0))

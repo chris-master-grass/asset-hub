@@ -1,14 +1,15 @@
 //! Stage anonymously and publish by linking the opened inode into an unused slot.
 use super::{blocking, fs};
 use ah_vfs::application::port::{StorageFileWriter, StorageFuture};
-use ah_vfs_storage::{
-    BackendFailure, Entry, Failure, Operation, Rejection, StorageError, StoragePath, WriteMode,
-    WriteRequest,
-};
 use cap_std::fs::{Dir, File};
 use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat};
 use rustix::io::Errno;
 use std::{io::Write, os::fd::AsRawFd};
+use vfs_contract::StoragePathExt;
+use vfs_contract::{
+    BackendFailure, Entry, Failure, Operation, Rejection, StorageError, StoragePath, WriteMode,
+    WriteRequest,
+};
 
 const OP: Operation = Operation::Write;
 fn closed() -> StorageError {

@@ -3,8 +3,8 @@
 use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::operand::RenameOperand;
 use ah_vfs::resolve::path::RootedPath;
-use ah_vfs_storage::RenameMode;
-use ah_vfs_storage::{Failure, MutationOutcome, Rejection};
+use vfs_contract::RenameMode;
+use vfs_contract::{Failure, MutationOutcome, Rejection};
 mod common;
 use ah_vfs::application::driver_catalog::DriverCatalog;
 use ah_vfs::application::dto::*;
@@ -15,14 +15,14 @@ use ah_vfs::domain::namespace::VirtualPath;
 use ah_vfs::domain::{DriverInstance, InstanceId};
 use ah_vfs::infrastructure::instance_record_repository::SqliteInstanceRecordRepository;
 use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
-use ah_vfs_storage::StoragePath;
-use ah_vfs_storage::WriteMode;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+use vfs_contract::StoragePath;
+use vfs_contract::WriteMode;
 use vfs_plugin_host::PluginDriver;
 use vfs_plugin_wasm::WasmTransport;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -284,7 +284,7 @@ async fn protobuf_reads_and_conditional_commits_bind_a_single_s3_version() -> Re
     let directories = driver.info().capabilities().directories();
     assert_eq!(
         directories,
-        ah_vfs_storage::DirectorySupport::prefix(false, false)
+        vfs_contract::DirectorySupport::prefix(false, false)
     );
     let create = ah_vfs::resolve::operand::CreateDirectoryOperand::new(
         ah_vfs::resolve::path::PathExpr::parse("/absent/child")?,
@@ -292,7 +292,7 @@ async fn protobuf_reads_and_conditional_commits_bind_a_single_s3_version() -> Re
     );
     assert!(
         matches!(storage.create_dir(create, Default::default()).await,
-            Err(error) if error.operation() == ah_vfs_storage::Operation::CreateDirectory
+            Err(error) if error.operation() == vfs_contract::Operation::CreateDirectory
                 && error.failure() == Failure::Rejected(Rejection::Unsupported)
                 && error.outcome() == MutationOutcome::Unchanged
         )
@@ -305,7 +305,7 @@ async fn protobuf_reads_and_conditional_commits_bind_a_single_s3_version() -> Re
         matches!(storage.list_entries(&request, Default::default()).await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported))
     );
-    let whole = StoragePath::parse("whole")?;
+    let whole = StoragePath::try_from("whole")?;
     let entry = storage
         .stat_entry(
             ah_vfs::resolve::operand::StatOperand::new(
@@ -316,37 +316,37 @@ async fn protobuf_reads_and_conditional_commits_bind_a_single_s3_version() -> Re
         )
         .await?;
     assert_eq!(entry.path(), &whole);
-    assert_eq!(entry.entry_type(), ah_vfs_storage::EntryType::file(Some(4)));
+    assert_eq!(entry.size(), Some(4));
     let mut full = storage
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
                 whole.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
         .await?;
     assert_eq!(full.next_chunk().await?, Some(vec![0, 255, 1, 0]));
     assert_eq!(full.next_chunk().await?, None);
-    let empty = StoragePath::parse("empty")?;
+    let empty = StoragePath::try_from("empty")?;
     let mut create = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 empty.to_rooted_expr(),
                 WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Atomic,
+                vfs_contract::Publication::Atomic,
             ),
             Default::default(),
         )
         .await?;
     let entry = create.commit().await?;
     assert_eq!(entry.path(), &empty);
-    assert_eq!(entry.entry_type(), ah_vfs_storage::EntryType::file(Some(0)));
+    assert_eq!(entry.size(), Some(0));
     let mut reader = storage
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::new(1, None)?,
+                StoragePath::try_from("file")?.to_rooted_expr(),
+                vfs_contract::ReadRange::new(1, None)?,
             ),
             Default::default(),
         )
@@ -355,13 +355,13 @@ async fn protobuf_reads_and_conditional_commits_bind_a_single_s3_version() -> Re
     assert!(matches!(reader.next_chunk().await, Err(error)
         if error.failure() == Failure::Rejected(Rejection::Conflict)));
     assert!(matches!(reader.next_chunk().await, Err(error)
-        if error.failure() == Failure::Backend(ah_vfs_storage::BackendFailure::Closed)));
+        if error.failure() == Failure::Backend(vfs_contract::BackendFailure::Closed)));
     let mut writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
+                StoragePath::try_from("file")?.to_rooted_expr(),
                 WriteMode::CreateOrReplace,
-                ah_vfs_storage::Publication::Atomic,
+                vfs_contract::Publication::Atomic,
             ),
             Default::default(),
         )
@@ -373,22 +373,19 @@ async fn protobuf_reads_and_conditional_commits_bind_a_single_s3_version() -> Re
         .err()
         .ok_or("expected conditional conflict")?;
     assert_eq!(conflict.failure(), Failure::Rejected(Rejection::Conflict));
-    assert_eq!(
-        conflict.outcome(),
-        ah_vfs_storage::MutationOutcome::Unchanged
-    );
+    assert_eq!(conflict.outcome(), vfs_contract::MutationOutcome::Unchanged);
     assert!(matches!(writer.commit().await, Err(error)
-        if error.failure() == Failure::Backend(ah_vfs_storage::BackendFailure::Closed)));
+        if error.failure() == Failure::Backend(vfs_contract::BackendFailure::Closed)));
     let remove = ah_vfs::resolve::operand::RemoveOperand::new(
-        StoragePath::parse("file")?.to_rooted_expr(),
-        ah_vfs_storage::RemoveKind::NonDirectory,
+        StoragePath::try_from("file")?.to_rooted_expr(),
+        vfs_contract::RemoveKind::NonDirectory,
     )?;
     let conflict = storage
         .remove_entry(remove.clone(), Default::default())
         .await
         .err()
         .ok_or("expected conditional delete conflict")?;
-    assert_eq!(conflict.operation(), ah_vfs_storage::Operation::Remove);
+    assert_eq!(conflict.operation(), vfs_contract::Operation::Remove);
     assert_eq!(conflict.failure(), Failure::Rejected(Rejection::Conflict));
     assert_eq!(conflict.outcome(), MutationOutcome::Unchanged);
     storage
@@ -399,7 +396,7 @@ async fn protobuf_reads_and_conditional_commits_bind_a_single_s3_version() -> Re
         .await
         .err()
         .ok_or("expected uncertain delete")?;
-    assert_eq!(lost.operation(), ah_vfs_storage::Operation::Remove);
+    assert_eq!(lost.operation(), vfs_contract::Operation::Remove);
     assert_eq!(lost.outcome(), MutationOutcome::Unknown);
     tokio::time::timeout(std::time::Duration::from_secs(5), server).await???;
     Ok(())
@@ -408,9 +405,9 @@ async fn put(s: &dyn Storage, name: &str, bytes: &[u8]) -> Result {
     let mut w = s
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                (StoragePath::parse(name)?).to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                (StoragePath::try_from(name)?).to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -507,21 +504,21 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
             .await?;
         assert!(matches!(
             driver.info().capabilities().directories(),
-            ah_vfs_storage::DirectorySupport::Prefix { .. }
+            vfs_contract::DirectorySupport::Prefix { .. }
         ));
         assert!(
             !driver
                 .info()
                 .capabilities()
                 .rename()
-                .supports(ah_vfs_storage::RenameMode::Replace)
+                .supports(vfs_contract::RenameMode::Replace)
         );
         let mut pending = storage
             .write_file(
                 ah_vfs::resolve::operand::WriteOperand::new(
-                    StoragePath::parse("staged")?.to_rooted_expr(),
-                    ah_vfs_storage::WriteMode::CreateNew,
-                    ah_vfs_storage::Publication::Staged,
+                    StoragePath::try_from("staged")?.to_rooted_expr(),
+                    vfs_contract::WriteMode::CreateNew,
+                    vfs_contract::Publication::Staged,
                 ),
                 Default::default(),
             )
@@ -531,7 +528,7 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
             storage
                 .stat_entry(
                     ah_vfs::resolve::operand::StatOperand::new(
-                        StoragePath::parse("staged")?.to_rooted_expr(),
+                        StoragePath::try_from("staged")?.to_rooted_expr(),
                         ah_vfs::resolve::policy::SymlinkAction::Preserve
                     ),
                     Default::default()
@@ -556,9 +553,9 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
             .is_success()
         );
         let nested = ah_vfs::resolve::operand::WriteOperand::new(
-            StoragePath::parse("目录/other")?.to_rooted_expr(),
+            StoragePath::try_from("目录/other")?.to_rooted_expr(),
             WriteMode::CreateNew,
-            ah_vfs_storage::Publication::Atomic,
+            vfs_contract::Publication::Atomic,
         );
         assert!(
             matches!(storage.write_file(nested, Default::default()).await, Err(error)
@@ -570,8 +567,8 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
         let mut reader = storage
             .read_file(
                 ah_vfs::resolve::operand::ReadOperand::new(
-                    StoragePath::parse("multipart")?.to_rooted_expr(),
-                    ah_vfs_storage::ReadRange::new(5 * 1024 * 1024 - 3, Some(70_000))?,
+                    StoragePath::try_from("multipart")?.to_rooted_expr(),
+                    vfs_contract::ReadRange::new(5 * 1024 * 1024 - 3, Some(70_000))?,
                 ),
                 Default::default(),
             )
@@ -597,7 +594,7 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
             .write_file(WriteFileRequest {
                 path: VirtualPath::parse("/through-vfs")?,
                 mode: WriteMode::CreateNew,
-                publication: ah_vfs_storage::Publication::Atomic,
+                publication: vfs_contract::Publication::Atomic,
             })
             .await?;
         writer.write_chunk(b"host-managed WASM mount").await?;
@@ -605,7 +602,7 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
         let mut reader = entries
             .read_file(ReadFileRequest {
                 path: VirtualPath::parse("/through-vfs")?,
-                range: ah_vfs_storage::ReadRange::new(0, None)?,
+                range: vfs_contract::ReadRange::new(0, None)?,
             })
             .await?;
         assert_eq!(
@@ -616,9 +613,9 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
         let mut conflict = storage
             .write_file(
                 ah_vfs::resolve::operand::WriteOperand::new(
-                    StoragePath::parse("race")?.to_rooted_expr(),
-                    ah_vfs_storage::WriteMode::CreateNew,
-                    ah_vfs_storage::Publication::Staged,
+                    StoragePath::try_from("race")?.to_rooted_expr(),
+                    vfs_contract::WriteMode::CreateNew,
+                    vfs_contract::Publication::Staged,
                 ),
                 Default::default(),
             )
@@ -626,9 +623,9 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
         let mut winner = storage
             .write_file(
                 ah_vfs::resolve::operand::WriteOperand::new(
-                    StoragePath::parse("race")?.to_rooted_expr(),
-                    ah_vfs_storage::WriteMode::CreateNew,
-                    ah_vfs_storage::Publication::Staged,
+                    StoragePath::try_from("race")?.to_rooted_expr(),
+                    vfs_contract::WriteMode::CreateNew,
+                    vfs_contract::Publication::Staged,
                 ),
                 Default::default(),
             )
@@ -643,8 +640,8 @@ async fn s3_component_runs_through_host_records_mounts_and_streams() -> Result {
         let error = storage
             .move_entry(
                 RenameOperand::new(
-                    (StoragePath::parse("empty")?).to_rooted_expr(),
-                    (StoragePath::parse("other")?).to_rooted_expr(),
+                    (StoragePath::try_from("empty")?).to_rooted_expr(),
+                    (StoragePath::try_from("other")?).to_rooted_expr(),
                     RenameMode::Replace,
                 )?,
                 Default::default(),

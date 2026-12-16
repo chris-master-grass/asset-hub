@@ -3,11 +3,21 @@
 use crate::application::dto::{DriverSettingsSchema, InstanceConfigSchema};
 use crate::domain::DriverKey;
 use crate::domain::namespace::ChildMountPolicy;
-use ah_vfs_storage::Capabilities;
+use vfs_contract::{Capabilities, StorageKind, StorageKindRegistry};
 
 use bon::Builder;
 use getset::{CopyGetters, Getters};
 use semver::Version;
+use std::sync::{Arc, LazyLock};
+
+pub(super) static BUILTIN_KINDS: LazyLock<Arc<StorageKindRegistry>> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Arc::new(
+        StorageKindRegistry::builder()
+            .build()
+            .expect("empty driver declaration"),
+    )
+});
 
 /// Driver identity, display name, release version and nesting policy, stable for its lifetime.
 ///
@@ -27,6 +37,10 @@ pub struct DriverInfo {
     /// instance. Backend/path limitations are operation errors, not new declarations.
     #[getset(get_copy = "pub")]
     capabilities: Capabilities,
+    /// The complete set of physical kinds this driver may return.
+    #[builder(default = BUILTIN_KINDS.clone(), into)]
+    #[getset(get = "pub")]
+    storage_kinds: Arc<StorageKindRegistry>,
     /// Stable creation metadata using the shared annotation profile.
     /// Incompatible metadata prevents registration. None disables creation.
     instance_config_schema: Option<InstanceConfigSchema>,
@@ -39,6 +53,13 @@ pub struct DriverInfo {
 }
 
 impl DriverInfo {
+    /// Only driver declarations are serialized. Built-in roots are implicit.
+    pub fn custom_storage_kinds(&self) -> impl Iterator<Item = &StorageKind> {
+        self.storage_kinds
+            .iter()
+            .filter(|kind| kind.namespace() != "core")
+    }
+
     /// Borrow stable plugin-wide settings metadata. Schemas contain no credentials;
     /// x-secret marks values that must be redacted by settings consumers.
     pub fn settings_schema(&self) -> Option<&DriverSettingsSchema> {

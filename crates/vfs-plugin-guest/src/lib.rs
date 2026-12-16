@@ -1,6 +1,6 @@
 //! Typed guest ports and a single protobuf boundary for all WASM plugins.
-use ah_vfs_storage::adapter::{EntryExpectation, ReadProgress};
 use std::{collections::BTreeMap, marker::PhantomData};
+use vfs_contract::adapter::{EntryExpectation, ReadProgress};
 use vfs_plugin_protocol::{self as p, Operation as Op, Value};
 
 pub mod wasi_http;
@@ -16,11 +16,13 @@ pub mod api {
         pub name: String,
         pub version: String,
         pub child_mounts: bool,
-        pub capabilities: ah_vfs_storage::Capabilities,
+        pub capabilities: vfs_contract::Capabilities,
         pub required_features: Vec<String>,
         pub required_host_capabilities: Vec<String>,
         pub settings_schema: Option<p::Object>,
         pub instance_schema: Option<p::Object>,
+        /// Custom physical roots declared by this driver, excluding built-ins.
+        pub storage_kinds: Vec<String>,
         pub config_version: u32,
     }
 
@@ -36,6 +38,7 @@ pub mod api {
                 required_host_capabilities: self.required_host_capabilities,
                 settings_schema: self.settings_schema,
                 instance_schema: self.instance_schema,
+                storage_kinds: self.storage_kinds,
                 config_version: self.config_version,
                 ..p::description_header(generation)
             }
@@ -55,28 +58,28 @@ pub mod api {
     }
     pub trait GuestStorage {
         /// The complete, stable declaration returned by this guest's description.
-        fn capabilities(&self) -> ah_vfs_storage::Capabilities;
+        fn capabilities(&self) -> vfs_contract::Capabilities;
         fn chunk_size(&self) -> std::num::NonZeroUsize;
-        fn begin_lookup(&self, operation: ah_vfs_storage::Operation) -> Result<Lookup> {
+        fn begin_lookup(&self, operation: vfs_contract::Operation) -> Result<Lookup> {
             Err(
-                ErrorContext::storage(operation).failure(ah_vfs_storage::Failure::Rejected(
-                    ah_vfs_storage::Rejection::Unsupported,
+                ErrorContext::storage(operation).failure(vfs_contract::Failure::Rejected(
+                    vfs_contract::Rejection::Unsupported,
                 )),
             )
         }
         fn resume_directory(
             &self,
-            _cursor: &ah_vfs_storage::DirectoryCursor,
-        ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
-            unsupported(ah_vfs_storage::Operation::List)
+            _cursor: &vfs_contract::DirectoryCursor,
+        ) -> Result<vfs_contract::adapter::DirectorySelection> {
+            unsupported(vfs_contract::Operation::List)
         }
         fn list_page(
             &self,
-            _bound: &ah_vfs_storage::adapter::BoundListRequest,
-        ) -> Result<ah_vfs_storage::DirectoryPage> {
+            _bound: &vfs_contract::adapter::BoundListRequest,
+        ) -> Result<vfs_contract::DirectoryPage> {
             Err(
-                ErrorContext::storage(ah_vfs_storage::Operation::List).failure(
-                    ah_vfs_storage::Failure::Rejected(ah_vfs_storage::Rejection::Unsupported),
+                ErrorContext::storage(vfs_contract::Operation::List).failure(
+                    vfs_contract::Failure::Rejected(vfs_contract::Rejection::Unsupported),
                 ),
             )
         }
@@ -88,88 +91,88 @@ pub mod api {
     #[derive(Clone, Copy)]
     pub struct EntrySlot<'a> {
         pub parent: u64,
-        pub name: &'a ah_vfs_storage::EntryName,
+        pub name: &'a vfs_contract::EntryName,
         pub entry: Option<u64>,
     }
 
     /// A generation-local lookup. The returned local IDs remain private to
     /// the guest. Observe exactly one child without following symbolic links.
     pub trait GuestLookup {
-        fn root(&mut self) -> Result<(u64, ah_vfs_storage::Entry)>;
+        fn root(&mut self) -> Result<(u64, vfs_contract::Entry)>;
         fn observe(
             &mut self,
             parent: u64,
-            name: &ah_vfs_storage::EntryName,
-        ) -> Result<(u64, ah_vfs_storage::Entry)>;
-        fn read_link(&self, entry: u64) -> Result<ah_vfs_storage::LinkTarget>;
+            name: &vfs_contract::EntryName,
+        ) -> Result<(u64, vfs_contract::Entry)>;
+        fn read_link(&self, entry: u64) -> Result<vfs_contract::LinkTarget>;
         fn execute_stat(
             &self,
             _entry: u64,
-            request: ah_vfs_storage::StatRequest,
-        ) -> Result<ah_vfs_storage::Entry> {
+            request: vfs_contract::StatRequest,
+        ) -> Result<vfs_contract::Entry> {
             let _ = request;
-            unsupported(ah_vfs_storage::Operation::Stat)
+            unsupported(vfs_contract::Operation::Stat)
         }
         fn execute_read(
             &self,
             _slot: EntrySlot<'_>,
-            _request: ah_vfs_storage::ReadRequest,
+            _request: vfs_contract::ReadRequest,
         ) -> Result<Reader> {
-            unsupported(ah_vfs_storage::Operation::Read)
+            unsupported(vfs_contract::Operation::Read)
         }
         fn execute_write(
             &self,
             _slot: EntrySlot<'_>,
-            _request: ah_vfs_storage::WriteRequest,
+            _request: vfs_contract::WriteRequest,
         ) -> Result<Writer> {
-            unsupported(ah_vfs_storage::Operation::Write)
+            unsupported(vfs_contract::Operation::Write)
         }
         fn execute_create_directory(
             &mut self,
             _slot: EntrySlot<'_>,
-            _request: ah_vfs_storage::CreateDirectoryRequest,
-        ) -> Result<(u64, ah_vfs_storage::Entry)> {
-            unsupported(ah_vfs_storage::Operation::CreateDirectory)
+            _request: vfs_contract::CreateDirectoryRequest,
+        ) -> Result<(u64, vfs_contract::Entry)> {
+            unsupported(vfs_contract::Operation::CreateDirectory)
         }
         fn execute_remove(
             &self,
             _slot: EntrySlot<'_>,
-            _request: ah_vfs_storage::RemoveRequest,
+            _request: vfs_contract::RemoveRequest,
         ) -> Result<()> {
-            unsupported(ah_vfs_storage::Operation::Remove)
+            unsupported(vfs_contract::Operation::Remove)
         }
         fn execute_rename(
             &self,
             _source: EntrySlot<'_>,
             _destination: EntrySlot<'_>,
-            _request: ah_vfs_storage::RenameRequest,
-        ) -> Result<ah_vfs_storage::Entry> {
-            unsupported(ah_vfs_storage::Operation::Rename)
+            _request: vfs_contract::RenameRequest,
+        ) -> Result<vfs_contract::Entry> {
+            unsupported(vfs_contract::Operation::Rename)
         }
         fn select_directory(
             &self,
             _entry: u64,
-            _request: ah_vfs_storage::ListRequest,
-        ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
-            unsupported(ah_vfs_storage::Operation::List)
+            _request: vfs_contract::ListRequest,
+        ) -> Result<vfs_contract::adapter::DirectorySelection> {
+            unsupported(vfs_contract::Operation::List)
         }
         /// Apply the canonical request through the same local observations.
         fn execute_attribute(
             &self,
-            _slot: Option<(u64, &ah_vfs_storage::EntryName)>,
+            _slot: Option<(u64, &vfs_contract::EntryName)>,
             _entry: u64,
-            request: ah_vfs_storage::AttributeRequest,
-        ) -> Result<ah_vfs_storage::AttributeResult> {
+            request: vfs_contract::AttributeRequest,
+        ) -> Result<vfs_contract::AttributeResult> {
             Err(ErrorContext::storage(request.operation()).failure(
-                ah_vfs_storage::Failure::Rejected(ah_vfs_storage::Rejection::Unsupported),
+                vfs_contract::Failure::Rejected(vfs_contract::Rejection::Unsupported),
             ))
         }
         fn verify(&self) -> Result<()>;
     }
-    fn unsupported<T>(operation: ah_vfs_storage::Operation) -> Result<T> {
+    fn unsupported<T>(operation: vfs_contract::Operation) -> Result<T> {
         Err(
-            ErrorContext::storage(operation).failure(ah_vfs_storage::Failure::Rejected(
-                ah_vfs_storage::Rejection::Unsupported,
+            ErrorContext::storage(operation).failure(vfs_contract::Failure::Rejected(
+                vfs_contract::Rejection::Unsupported,
             )),
         )
     }
@@ -182,7 +185,7 @@ pub mod api {
     }
     pub trait GuestWriter {
         fn write(&self, data: Vec<u8>) -> Result<()>;
-        fn commit(&self) -> Result<ah_vfs_storage::Entry>;
+        fn commit(&self) -> Result<vfs_contract::Entry>;
         fn abort(&self) -> Result<()>;
     }
     pub struct Storage(pub(crate) Box<dyn GuestStorage>);
@@ -221,26 +224,26 @@ impl Resource {
     }
 }
 struct Lookup {
-    operation: ah_vfs_storage::Operation,
+    operation: vfs_contract::Operation,
     backend: api::Lookup,
     entries: BTreeMap<u64, Observation>,
 }
 
 struct Observation {
     local: u64,
-    entry: ah_vfs_storage::Entry,
+    entry: vfs_contract::Entry,
 }
 
 impl Lookup {
     fn check_purpose(
         &self,
         context: &api::ErrorContext,
-        operation: ah_vfs_storage::Operation,
+        operation: vfs_contract::Operation,
     ) -> api::Result<()> {
         if self.operation == operation {
             Ok(())
         } else {
-            Err(context.failure(ah_vfs_storage::Failure::InvalidBinding))
+            Err(context.failure(vfs_contract::Failure::InvalidBinding))
         }
     }
 
@@ -249,15 +252,15 @@ impl Lookup {
         context: &api::ErrorContext,
         slot: &p::EntrySlot,
         entry: &Observation,
-    ) -> api::Result<(u64, ah_vfs_storage::EntryName)> {
+    ) -> api::Result<(u64, vfs_contract::EntryName)> {
         let (name, path) = p::decode_entry_slot(slot)
             .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
         let parent = self.entry(context, slot.parent)?;
-        if parent.entry.entry_type() != ah_vfs_storage::EntryType::Directory
+        if !parent.entry.is_directory()
             || parent.entry.path().join(&name).as_ref() != Ok(&path)
             || entry.entry.path() != &path
         {
-            return Err(context.failure(ah_vfs_storage::Failure::InvalidBinding));
+            return Err(context.failure(vfs_contract::Failure::InvalidBinding));
         }
         Ok((parent.local, name))
     }
@@ -267,10 +270,10 @@ impl Lookup {
         context: &api::ErrorContext,
         slot: &'a p::bound::Slot,
     ) -> api::Result<api::EntrySlot<'a>> {
-        use ah_vfs_storage::{EntryType, Failure};
+        use vfs_contract::Failure;
         let parent = self.entry(context, slot.parent)?;
         let entry = slot.entry.map(|id| self.entry(context, id)).transpose()?;
-        if parent.entry.entry_type() != EntryType::Directory
+        if !parent.entry.is_directory()
             || parent.entry.path().join(&slot.name).as_ref() != Ok(&slot.path)
             || entry.is_some_and(|entry| entry.entry.path() != &slot.path)
         {
@@ -288,7 +291,7 @@ impl Lookup {
         if let Some(slot) = &target.slot {
             self.bound_slot(context, slot)?;
         } else if !entry.entry.path().is_root() {
-            return Err(context.failure(ah_vfs_storage::Failure::InvalidBinding));
+            return Err(context.failure(vfs_contract::Failure::InvalidBinding));
         }
         Ok(entry.local)
     }
@@ -301,7 +304,7 @@ impl Lookup {
         &mut self,
         context: &api::ErrorContext,
         id: u64,
-        (local, entry): (u64, ah_vfs_storage::Entry),
+        (local, entry): (u64, vfs_contract::Entry),
     ) -> api::Result<p::ObservedEntry> {
         let wire = encode_entry(context, &entry)?;
         self.entries.insert(id, Observation { local, entry });
@@ -312,25 +315,25 @@ impl Lookup {
     }
 }
 
-fn lookup_purpose(purpose: &str) -> api::Result<ah_vfs_storage::Operation> {
+fn lookup_purpose(purpose: &str) -> api::Result<vfs_contract::Operation> {
     p::decode_lookup_purpose(purpose)
         .ok_or_else(|| p::Failure::new(p::FailureCode::InvalidRequest).into())
 }
 
 fn stale_lookup(context: &api::ErrorContext) -> api::Failure {
-    context.failure(ah_vfs_storage::Failure::Backend(
-        ah_vfs_storage::BackendFailure::Stale,
+    context.failure(vfs_contract::Failure::Backend(
+        vfs_contract::BackendFailure::Stale,
     ))
 }
 
 fn lookup_capacity(context: &api::ErrorContext) -> api::Failure {
-    context.failure(ah_vfs_storage::Failure::Backend(
-        ah_vfs_storage::BackendFailure::CapacityExceeded,
+    context.failure(vfs_contract::Failure::Backend(
+        vfs_contract::BackendFailure::CapacityExceeded,
     ))
 }
 
 pub struct Dispatcher<D> {
-    declaration: Option<(p::Description, ah_vfs_storage::Capabilities)>,
+    declaration: Option<(p::Description, vfs_contract::Capabilities)>,
     settings: Option<p::Object>,
     resources: BTreeMap<u64, Resource>,
     next: u64,
@@ -393,8 +396,8 @@ impl<D: api::Guest> Dispatcher<D> {
             if let Some(handle) = allocated {
                 self.resources.remove(&handle);
             }
-            let error = context.failure(ah_vfs_storage::Failure::Contract(
-                ah_vfs_storage::ContractViolation::InvalidResponse,
+            let error = context.failure(vfs_contract::Failure::Contract(
+                vfs_contract::ContractViolation::InvalidResponse,
             ));
             p::encode_reply(Err(error.into()))
                 .unwrap_or_else(|_| p::encode_status(p::FailureCode::ProtocolViolation))
@@ -402,8 +405,8 @@ impl<D: api::Guest> Dispatcher<D> {
     }
     fn capacity(&self, context: &api::ErrorContext) -> api::Result<()> {
         if self.resources.len() >= p::MAX_RESOURCES || self.next == u64::MAX {
-            Err(context.failure(ah_vfs_storage::Failure::Backend(
-                ah_vfs_storage::BackendFailure::CapacityExceeded,
+            Err(context.failure(vfs_contract::Failure::Backend(
+                vfs_contract::BackendFailure::CapacityExceeded,
             )))
         } else {
             Ok(())
@@ -422,15 +425,15 @@ impl<D: api::Guest> Dispatcher<D> {
         match self.resources.get(&handle) {
             Some(Resource::Storage(storage)) => Ok(storage.0.as_ref()),
             Some(_) => Err(p::Failure::new(p::FailureCode::InvalidRequest).into()),
-            None => Err(context.failure(ah_vfs_storage::Failure::Backend(
-                ah_vfs_storage::BackendFailure::Closed,
+            None => Err(context.failure(vfs_contract::Failure::Backend(
+                vfs_contract::BackendFailure::Closed,
             ))),
         }
     }
     fn execute_bound(
         &mut self,
         context: &api::ErrorContext,
-        capabilities: ah_vfs_storage::Capabilities,
+        capabilities: vfs_contract::Capabilities,
         wire: p::BoundCall,
     ) -> api::Result<p::Reply> {
         use p::bound::Execution;
@@ -438,7 +441,7 @@ impl<D: api::Guest> Dispatcher<D> {
             p::decode_bound_call(wire).map_err(|cause| context.failure(cause.failure()))?;
         let op = command.operation();
         self.lookup(context, handle)?.check_purpose(context, op)?;
-        let rejected = |reason| context.failure(ah_vfs_storage::Failure::Rejected(reason));
+        let rejected = |reason| context.failure(vfs_contract::Failure::Rejected(reason));
         let value = match command {
             Execution::Stat(target, request) => {
                 let lookup = self.lookup(context, handle)?;
@@ -509,8 +512,8 @@ impl<D: api::Guest> Dispatcher<D> {
                 let lookup = self.lookup(context, handle)?;
                 let id = source
                     .entry
-                    .ok_or_else(|| context.failure(ah_vfs_storage::Failure::InvalidBinding))?;
-                let kind = lookup.entry(context, id)?.entry.entry_type();
+                    .ok_or_else(|| context.failure(vfs_contract::Failure::InvalidBinding))?;
+                let kind = lookup.entry(context, id)?.entry.storage_kind();
                 let entry = lookup.backend.0.execute_rename(
                     lookup.bound_slot(context, &source)?,
                     lookup.bound_slot(context, &destination)?,
@@ -530,12 +533,12 @@ impl<D: api::Guest> Dispatcher<D> {
                 let id = lookup.target(context, &target)?;
                 let observed = &lookup.entry(context, target.entry)?.entry;
                 request
-                    .check_target(observed.entry_type())
+                    .check_target(observed.storage_kind())
                     .map_err(rejected)?;
                 let selection = lookup.backend.0.select_directory(id, request)?;
                 if selection.address() != observed.path() {
-                    return Err(context.failure(ah_vfs_storage::Failure::Contract(
-                        ah_vfs_storage::ContractViolation::InvalidPage,
+                    return Err(context.failure(vfs_contract::Failure::Contract(
+                        vfs_contract::ContractViolation::InvalidPage,
                     )));
                 }
                 Value::SelectedDirectory(p::encode_selection(&selection))
@@ -561,8 +564,8 @@ impl<D: api::Guest> Dispatcher<D> {
             .as_ref()
             .is_some_and(|(description, _)| description.generation != generation)
         {
-            return Err(context.failure(ah_vfs_storage::Failure::Backend(
-                ah_vfs_storage::BackendFailure::Stale,
+            return Err(context.failure(vfs_contract::Failure::Backend(
+                vfs_contract::BackendFailure::Stale,
             )));
         }
         if matches!(operation, Op::Describe(_)) {
@@ -576,8 +579,8 @@ impl<D: api::Guest> Dispatcher<D> {
             )));
         }
         let (_, capabilities) = self.declaration.as_ref().ok_or_else(|| {
-            context.failure(ah_vfs_storage::Failure::Backend(
-                ah_vfs_storage::BackendFailure::Unavailable,
+            context.failure(vfs_contract::Failure::Backend(
+                vfs_contract::BackendFailure::Unavailable,
             ))
         })?;
         let capabilities = *capabilities;
@@ -588,9 +591,9 @@ impl<D: api::Guest> Dispatcher<D> {
             && self.settings.is_some()
             && !capabilities.supports(request.storage_operation())
         {
-            return Err(ah_vfs_storage::StorageError::without_effects(
+            return Err(vfs_contract::StorageError::without_effects(
                 request.storage_operation(),
-                ah_vfs_storage::Failure::Rejected(ah_vfs_storage::Rejection::Unsupported),
+                vfs_contract::Failure::Rejected(vfs_contract::Rejection::Unsupported),
                 None,
             )
             .into());
@@ -610,8 +613,8 @@ impl<D: api::Guest> Dispatcher<D> {
                 Value::Unit(p::Empty {})
             }
             _ if self.settings.is_none() => {
-                return Err(context.failure(ah_vfs_storage::Failure::Backend(
-                    ah_vfs_storage::BackendFailure::Unavailable,
+                return Err(context.failure(vfs_contract::Failure::Backend(
+                    vfs_contract::BackendFailure::Unavailable,
                 )));
             }
             Op::Prepare(p::Config {
@@ -640,7 +643,7 @@ impl<D: api::Guest> Dispatcher<D> {
                     return Err(p::Failure::new(p::FailureCode::InvalidRequest).into());
                 }
                 let storage = D::open(id, config)?;
-                use ah_vfs_storage::{ContractViolation, Failure};
+                use vfs_contract::{ContractViolation, Failure};
                 if storage.0.capabilities() != capabilities {
                     return Err(
                         context.failure(Failure::Contract(ContractViolation::InvalidDeclaration))
@@ -673,7 +676,7 @@ impl<D: api::Guest> Dispatcher<D> {
                         | p::StorageOp::RemoveXattr(_)),
                     ),
             }) => {
-                use ah_vfs_storage::{Failure, StorageError};
+                use vfs_contract::{Failure, StorageError};
                 let (request, target) = p::decode_attribute(attribute, data)
                     .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
                 let operation = request.operation();
@@ -708,8 +711,8 @@ impl<D: api::Guest> Dispatcher<D> {
                     .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
                 let selection = self.storage(&context, handle)?.resume_directory(&cursor)?;
                 if &selection != cursor.selection() {
-                    return Err(context.failure(ah_vfs_storage::Failure::Contract(
-                        ah_vfs_storage::ContractViolation::InvalidPage,
+                    return Err(context.failure(vfs_contract::Failure::Contract(
+                        vfs_contract::ContractViolation::InvalidPage,
                     )));
                 }
                 Value::SelectedDirectory(p::encode_selection(&selection))
@@ -721,31 +724,31 @@ impl<D: api::Guest> Dispatcher<D> {
                 let (request, selection) = p::decode_list(wire)
                     .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
                 let bound = request.into_bound(selection).map_err(|cause| {
-                    ah_vfs_storage::StorageError::without_effects(
-                        ah_vfs_storage::Operation::List,
-                        ah_vfs_storage::Failure::InvalidBinding,
+                    vfs_contract::StorageError::without_effects(
+                        vfs_contract::Operation::List,
+                        vfs_contract::Failure::InvalidBinding,
                         Some(Box::new(cause)),
                     )
                 })?;
                 let page = self.storage(&context, handle)?.list_page(&bound)?;
                 page.validate_against(&bound).map_err(|cause| {
-                    ah_vfs_storage::StorageError::without_effects(
-                        ah_vfs_storage::Operation::List,
-                        ah_vfs_storage::Failure::Contract(
-                            ah_vfs_storage::ContractViolation::InvalidPage,
+                    vfs_contract::StorageError::without_effects(
+                        vfs_contract::Operation::List,
+                        vfs_contract::Failure::Contract(
+                            vfs_contract::ContractViolation::InvalidPage,
                         ),
                         Some(Box::new(cause)),
                     )
                 })?;
                 return p::encode_page(page)
-                    .map_err(|reason| context.failure(ah_vfs_storage::Failure::Contract(reason)));
+                    .map_err(|reason| context.failure(vfs_contract::Failure::Contract(reason)));
             }
             Op::Execute(wire) => return self.execute_bound(&context, capabilities, wire),
             Op::BeginLookup(p::LookupHandle { handle, purpose }) => {
                 let operation = lookup_purpose(&purpose)?;
                 capabilities
                     .require(operation)
-                    .map_err(|reason| context.failure(ah_vfs_storage::Failure::Rejected(reason)))?;
+                    .map_err(|reason| context.failure(vfs_contract::Failure::Rejected(reason)))?;
                 self.capacity(&context)?;
                 let id = self
                     .next
@@ -773,7 +776,7 @@ impl<D: api::Guest> Dispatcher<D> {
                 purpose,
             }) => {
                 let operation = lookup_purpose(&purpose)?;
-                let name = ah_vfs_storage::EntryName::parse(&name)
+                let name = vfs_contract::EntryName::try_from(name.as_str())
                     .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
                 let id = self
                     .next
@@ -809,7 +812,7 @@ impl<D: api::Guest> Dispatcher<D> {
                     lookup.backend.0.verify()?;
                 }
                 return p::encode_link_target(target)
-                    .map_err(|reason| context.failure(ah_vfs_storage::Failure::Rejected(reason)));
+                    .map_err(|reason| context.failure(vfs_contract::Failure::Rejected(reason)));
             }
             Op::VerifyLookup(p::LookupHandle { handle, purpose }) => {
                 let lookup = self.lookup(&context, handle)?;
@@ -827,15 +830,15 @@ impl<D: api::Guest> Dispatcher<D> {
                 }
                 let Some(Resource::Reader(reader, mut progress)) = self.resources.remove(&handle)
                 else {
-                    return Err(context.failure(ah_vfs_storage::Failure::Backend(
-                        ah_vfs_storage::BackendFailure::Closed,
+                    return Err(context.failure(vfs_contract::Failure::Backend(
+                        vfs_contract::BackendFailure::Closed,
                     )));
                 };
                 match reader.0.next()? {
                     None => Value::Chunk(p::Chunk { eof: true }),
                     Some(bytes) if !bytes.is_empty() && bytes.len() <= p::MAX_DATA_BYTES => {
                         progress.accept(&bytes).map_err(|cause| {
-                            context.failure(ah_vfs_storage::Failure::Contract(cause))
+                            context.failure(vfs_contract::Failure::Contract(cause))
                         })?;
                         self.resources
                             .insert(handle, Resource::Reader(reader, progress));
@@ -845,16 +848,16 @@ impl<D: api::Guest> Dispatcher<D> {
                         });
                     }
                     Some(_) => {
-                        return Err(context.failure(ah_vfs_storage::Failure::Contract(
-                            ah_vfs_storage::ContractViolation::InvalidStream,
+                        return Err(context.failure(vfs_contract::Failure::Contract(
+                            vfs_contract::ContractViolation::InvalidStream,
                         )));
                     }
                 }
             }
             Op::WriterChunk(p::Handle { handle }) => {
                 let Some(resource) = self.resources.get(&handle) else {
-                    return Err(context.failure(ah_vfs_storage::Failure::Backend(
-                        ah_vfs_storage::BackendFailure::Closed,
+                    return Err(context.failure(vfs_contract::Failure::Backend(
+                        vfs_contract::BackendFailure::Closed,
                     )));
                 };
                 let Resource::Writer(writer, _) = resource else {
@@ -876,8 +879,8 @@ impl<D: api::Guest> Dispatcher<D> {
                 }
                 let Some(Resource::Writer(writer, expected)) = self.resources.remove(&handle)
                 else {
-                    return Err(context.failure(ah_vfs_storage::Failure::Backend(
-                        ah_vfs_storage::BackendFailure::Closed,
+                    return Err(context.failure(vfs_contract::Failure::Backend(
+                        vfs_contract::BackendFailure::Closed,
                     )));
                 };
                 if matches!(op, Op::Commit(_)) {
@@ -907,13 +910,10 @@ impl<D: api::Guest> Dispatcher<D> {
     }
 }
 
-fn encode_entry(
-    context: &api::ErrorContext,
-    entry: &ah_vfs_storage::Entry,
-) -> api::Result<p::Entry> {
+fn encode_entry(context: &api::ErrorContext, entry: &vfs_contract::Entry) -> api::Result<p::Entry> {
     p::encode_entry(entry).map_err(|_| {
-        context.failure(ah_vfs_storage::Failure::Contract(
-            ah_vfs_storage::ContractViolation::InvalidEntry,
+        context.failure(vfs_contract::Failure::Contract(
+            vfs_contract::ContractViolation::InvalidEntry,
         ))
     })
 }

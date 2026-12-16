@@ -7,7 +7,6 @@ use ah_vfs::application::error::DriverCatalogError;
 use ah_vfs::application::port::*;
 use ah_vfs::domain::DriverKey;
 use ah_vfs::domain::namespace::ChildMountPolicy;
-use ah_vfs_storage::Capabilities;
 use std::{
     collections::BTreeMap,
     future::{Future, poll_fn},
@@ -17,6 +16,7 @@ use std::{
     },
     task::Poll,
 };
+use vfs_contract::Capabilities;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 fn unsupported() -> DriverError {
     LifecycleError::new(LifecycleFailure::Unsupported).into()

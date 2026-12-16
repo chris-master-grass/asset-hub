@@ -64,11 +64,11 @@ async fn configured_plugins_open_real_grpc_and_wasm_storage_sessions() -> Result
         application::{dto::InstanceConfig, port::OpenContext},
         domain::{DriverKey, InstanceId},
     };
-    use ah_vfs_storage::{EntryType, Publication, ReadRange, WriteMode};
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
     };
+    use vfs_contract::{Publication, ReadRange, StorageKind, WriteMode};
 
     let directory = tempfile::tempdir()?;
     let probe = std::env::var_os("VFS_WASI_TEST_COMPONENT")
@@ -124,8 +124,8 @@ module = "probe.wasm"
     assert_eq!(
         wasm.stat_entry(root.clone(), Default::default())
             .await?
-            .entry_type(),
-        EntryType::Directory
+            .storage_kind(),
+        &StorageKind::directory()
     );
 
     let grpc = catalog
@@ -142,8 +142,8 @@ module = "probe.wasm"
     assert_eq!(
         grpc.stat_entry(root, Default::default())
             .await?
-            .entry_type(),
-        EntryType::Directory
+            .storage_kind(),
+        &StorageKind::directory()
     );
     let file = PathExpr::parse("/file")?;
     let mut writer = grpc

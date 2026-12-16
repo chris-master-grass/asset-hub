@@ -6,9 +6,6 @@ use ah_vfs::resolve::operand::{
     CreateDirectoryMode, CreateDirectoryOperand, RemoveOperand, WriteOperand,
 };
 use ah_vfs::resolve::path::{PathExpr, RootedPath};
-use ah_vfs_storage::RemoveKind;
-use ah_vfs_storage::{EntryType, MutationOutcome, Publication, StoragePath, WriteMode};
-use ah_vfs_storage::{Failure, Rejection};
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -18,6 +15,9 @@ use std::{
     },
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use vfs_contract::RemoveKind;
+use vfs_contract::{Failure, Rejection};
+use vfs_contract::{MutationOutcome, Publication, StorageKind, StoragePath, WriteMode};
 use vfs_plugin_host::PluginDriver;
 use vfs_plugin_wasm::WasmTransport;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -343,20 +343,20 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
         .await?;
     assert_eq!(storage.chunk_size().get(), 65536);
     assert!(!driver.info().capabilities().remove());
-    let file = StoragePath::parse("file")?;
+    let file = StoragePath::try_from("file")?;
     let mut writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 file.clone().to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
         .await?;
     writer.write_chunk(&[0, 255, 1, 2]).await?;
     let entry = writer.commit().await?;
-    assert_eq!(entry.entry_type(), ah_vfs_storage::EntryType::file(Some(4)));
+    assert_eq!(entry.size(), Some(4));
     assert_eq!(entry.path(), &file);
     let observed = storage
         .stat_entry(
@@ -368,12 +368,12 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
         )
         .await?;
     assert_eq!(observed.path(), &file);
-    assert_eq!(observed.entry_type(), EntryType::file(Some(4)));
+    assert_eq!(observed.size(), Some(4));
     let mut reader = storage
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
                 file.clone().to_rooted_expr(),
-                ah_vfs_storage::ReadRange::new(1, Some(2))?,
+                vfs_contract::ReadRange::new(1, Some(2))?,
             ),
             Default::default(),
         )
@@ -384,16 +384,16 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     let directory = storage
         .create_dir(
             ah_vfs::resolve::operand::CreateDirectoryOperand::new(
-                StoragePath::parse("empty")?.to_rooted_expr(),
+                StoragePath::try_from("empty")?.to_rooted_expr(),
                 ah_vfs::resolve::operand::CreateDirectoryMode::Single,
             ),
             Default::default(),
         )
         .await?;
-    assert_eq!(directory.entry_type(), EntryType::Directory);
+    assert_eq!(directory.storage_kind(), &StorageKind::directory());
     let request = ah_vfs::resolve::operand::ListOperand::new(
         ah_vfs::resolve::operand::ListOperandTarget::Path(StoragePath::root().to_rooted_expr()),
-        ah_vfs_storage::PageSize::new(1)?,
+        vfs_contract::PageSize::new(1)?,
     );
     let page = storage.list_entries(&request, Default::default()).await?;
     assert_eq!(page.entries()[0].path().as_str(), "empty");
@@ -421,8 +421,8 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
         let mut stream = storage
             .read_file(
                 ah_vfs::resolve::operand::ReadOperand::new(
-                    StoragePath::parse(path)?.to_rooted_expr(),
-                    ah_vfs_storage::ReadRange::new(1, None)?,
+                    StoragePath::try_from(path)?.to_rooted_expr(),
+                    vfs_contract::ReadRange::new(1, None)?,
                 ),
                 Default::default(),
             )
@@ -436,7 +436,7 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
             assert!(matches!(stream.next_chunk().await, Err(error)
                 if error.failure() == Failure::Rejected(Rejection::Conflict)));
             assert!(matches!(stream.next_chunk().await, Err(error)
-                if error.failure() == Failure::Backend(ah_vfs_storage::BackendFailure::Closed)));
+                if error.failure() == Failure::Backend(vfs_contract::BackendFailure::Closed)));
         }
     }
     assert_eq!(
@@ -453,7 +453,7 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     );
     let write = |path: &str, mode, publication| -> Result<WriteOperand> {
         Ok(WriteOperand::new(
-            StoragePath::parse(path)?.to_rooted_expr(),
+            StoragePath::try_from(path)?.to_rooted_expr(),
             mode,
             publication,
         ))
@@ -485,7 +485,7 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     fixture.root_version.fetch_add(1, Ordering::SeqCst);
     assert!(
         matches!(storage.list_entries(&continuation, Default::default()).await,
-        Err(error) if error.failure() == Failure::Backend(ah_vfs_storage::BackendFailure::Stale))
+        Err(error) if error.failure() == Failure::Backend(vfs_contract::BackendFailure::Stale))
     );
     assert!(!storage.is_stale());
     let conflict = moved
@@ -511,7 +511,7 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     };
     use CreateDirectoryMode::{Recursive, Single};
     let directory = create("/sequential/../destination/", Recursive)?.await?;
-    assert_eq!(directory.path(), &StoragePath::parse("destination")?);
+    assert_eq!(directory.path(), &StoragePath::try_from("destination")?);
     for (operand, mode, rejection, outcome) in [
         (
             "/empty",
@@ -578,10 +578,10 @@ async fn protobuf_component_opens_writes_commits_reads_and_lists() -> Result {
     assert_eq!(uncertain.outcome(), MutationOutcome::Unknown);
     assert_eq!(
         uncertain.failure(),
-        Failure::Backend(ah_vfs_storage::BackendFailure::Unavailable)
+        Failure::Backend(vfs_contract::BackendFailure::Unavailable)
     );
     assert!(matches!(lost.commit().await, Err(error)
-        if error.failure() == Failure::Backend(ah_vfs_storage::BackendFailure::Closed)));
+        if error.failure() == Failure::Backend(vfs_contract::BackendFailure::Closed)));
     assert!(lost.abort().await.is_err());
     assert_eq!(fixture.lost_puts.load(Ordering::SeqCst), 1);
     assert_eq!(

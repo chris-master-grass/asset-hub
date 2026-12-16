@@ -23,7 +23,7 @@ async fn local_same_path_rename_obeys_storage_contract() -> Result<(), Box<dyn s
 async fn rename_cannot_publish_over_a_differently_spelled_native_name()
 -> Result<(), Box<dyn std::error::Error>> {
     use ah_vfs::resolve::operand::RenameOperand;
-    use ah_vfs_storage::{Failure, MutationOutcome, Rejection, RenameMode};
+    use vfs_contract::{Failure, MutationOutcome, Rejection, RenameMode};
 
     let dir = tempfile::tempdir()?;
     let original = dir.path().join("Report");
@@ -65,7 +65,7 @@ async fn rename_cannot_publish_over_a_differently_spelled_native_name()
 #[tokio::test]
 async fn remove_unlinks_the_name_while_the_read_handle_is_open()
 -> Result<(), Box<dyn std::error::Error>> {
-    use ah_vfs_storage::{Failure, ReadRange, Rejection, RemoveKind};
+    use vfs_contract::{Failure, ReadRange, Rejection, RemoveKind};
 
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("file"), b"open data")?;

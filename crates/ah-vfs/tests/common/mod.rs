@@ -227,7 +227,7 @@ impl InstanceRecordRepository for Records {
 
 /// Small no-follow namespace for testing service routing and byte-stream calls.
 pub struct TestLookup {
-    pub operation: ah_vfs_storage::Operation,
+    pub operation: vfs_contract::Operation,
     pub scope: LookupScope,
     pub size: u64,
     pub response: Option<storage::Entry>,
@@ -235,7 +235,7 @@ pub struct TestLookup {
     pub write: Option<Box<dyn Fn() -> Box<dyn StorageFileWriter> + Send + Sync>>,
 }
 
-use ah_vfs_storage as storage;
+use vfs_contract as storage;
 
 impl TestLookup {
     pub fn new(operation: storage::Operation, size: u64) -> Self {
@@ -252,9 +252,15 @@ impl TestLookup {
     fn bind(
         &self,
         path: storage::StoragePath,
-        kind: storage::EntryType,
+        kind: storage::StorageKind,
     ) -> Result<ObservedEntry, storage::StorageError> {
-        let entry = storage::Entry::new(path, kind, None).map_err(|cause| {
+        let entry = storage::Entry::new(
+            path,
+            kind.clone(),
+            (kind == storage::StorageKind::file()).then_some(self.size),
+            None,
+        )
+        .map_err(|cause| {
             storage::StorageError::without_effects(
                 self.operation,
                 storage::Failure::Contract(storage::ContractViolation::InvalidEntry),
@@ -286,7 +292,12 @@ impl OperationLookup for TestLookup {
     }
 
     fn root(&mut self) -> StorageFuture<'_, ObservedEntry> {
-        Box::pin(async { self.bind(storage::StoragePath::root(), storage::EntryType::Directory) })
+        Box::pin(async {
+            self.bind(
+                storage::StoragePath::root(),
+                storage::StorageKind::directory(),
+            )
+        })
     }
 
     fn observe<'a>(
@@ -303,7 +314,7 @@ impl OperationLookup for TestLookup {
                 .path()
                 .join(name)
                 .map_err(|_| self.reject(storage::Rejection::PathTooLong))?;
-            self.bind(path, storage::EntryType::file(Some(self.size)))
+            self.bind(path, storage::StorageKind::file())
         })
     }
 

@@ -1,7 +1,7 @@
 //! VFS identities and virtual namespace rules.
 //!
 //! [`namespace`] maps virtual mount points to shared [`DriverInstance`] identities.
-//! [`ah_vfs_storage`] defines instance-local addresses, values, operations and
+//! [`vfs_contract`] defines instance-local addresses, values, operations and
 //! guarantees. Namespace resolution maps a routed suffix to a storage address.
 //!
 //! Driver identities and lifecycle errors are shared by host instance management

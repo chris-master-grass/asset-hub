@@ -73,9 +73,9 @@ dependencies = [
 
 [[package]]
 name = "ah-id"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dd112a374acd9f63c64441d96970ec772a2e83c80d72e717bad8bc8e8c5a198"
+checksum = "9ac8db3ff053a6e10093e75632b08693feb8ec36de9d0ebf7f6edebb2bcb6a7b"
 dependencies = [
  "ah-id-macros",
  "thiserror",
@@ -84,9 +84,9 @@ dependencies = [
 
 [[package]]
 name = "ah-id-macros"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc2f843639a3a713a776b21bc9c422db2b626710c758249e141ceec028a3bf2"
+checksum = "27f91d4d7d6905e3d1b6a9b2c80991ad3b98fe10e38ef77e343cd6eac82c268a"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -100,7 +100,6 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "ah-id",
- "ah-vfs-storage",
  "bon",
  "derive_more",
  "getset",
@@ -110,14 +109,8 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
-]
-
-[[package]]
-name = "ah-vfs-storage"
-version = "0.1.0"
-dependencies = [
- "getset",
- "thiserror",
+ "vfs-contract",
+ "vfs-entry",
 ]
 
 [[package]]
@@ -260,18 +253,18 @@ dependencies = [
 
 [[package]]
 name = "bon"
-version = "3.10.2"
+version = "3.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "214f5df094ce551a10a30ffb9c70243d61f121a3d985a6495933e181dee6a7d2"
+checksum = "a05442cd7005532d0cfedec676b5b9333d2b4c7c3afabe2b1a9ce2742fbe2ee6"
 dependencies = [
  "bon-macros",
 ]
 
 [[package]]
 name = "bon-macros"
-version = "3.10.2"
+version = "3.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2706da6c749998cc555d04184909608956a69ad3f8ab1a076fbc867b4a3c3ce5"
+checksum = "93833e97ac7c46ba97045afcf247238c27057538fcf2f06344662ddd5f567be6"
 dependencies = [
  "darling",
  "ident_case",
@@ -2878,18 +2871,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vfs-contract"
+version = "0.1.0"
+dependencies = [
+ "getset",
+ "thiserror",
+ "vfs-storage",
+]
+
+[[package]]
 name = "vfs-driver-memory"
 version = "0.1.0"
 dependencies = [
  "ah-id",
  "ah-vfs",
- "ah-vfs-storage",
  "semver",
  "serde_json",
  "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
+ "vfs-contract",
+ "vfs-entry",
+]
+
+[[package]]
+name = "vfs-entry"
+version = "0.1.0"
+dependencies = [
+ "derive_more",
+ "thiserror",
+ "vfs-storage",
 ]
 
 [[package]]
@@ -2897,8 +2909,8 @@ name = "vfs-plugin-codec"
 version = "0.1.0"
 dependencies = [
  "ah-vfs",
- "ah-vfs-storage",
  "semver",
+ "vfs-contract",
  "vfs-plugin-protocol",
 ]
 
@@ -2907,11 +2919,11 @@ name = "vfs-plugin-grpc"
 version = "0.1.0"
 dependencies = [
  "ah-vfs",
- "ah-vfs-storage",
  "tokio",
  "tokio-stream",
  "tonic",
  "url",
+ "vfs-contract",
  "vfs-plugin-codec",
  "vfs-plugin-grpc-wire",
  "vfs-plugin-host",
@@ -2923,7 +2935,6 @@ name = "vfs-plugin-grpc-server"
 version = "0.1.0"
 dependencies = [
  "ah-vfs",
- "ah-vfs-storage",
  "futures-util",
  "hyper-util",
  "sha2",
@@ -2932,6 +2943,7 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tower",
+ "vfs-contract",
  "vfs-driver-memory",
  "vfs-plugin-codec",
  "vfs-plugin-grpc",
@@ -2955,8 +2967,8 @@ dependencies = [
 name = "vfs-plugin-guest"
 version = "0.1.0"
 dependencies = [
- "ah-vfs-storage",
  "http",
+ "vfs-contract",
  "vfs-plugin-protocol",
  "wasip2",
 ]
@@ -2966,8 +2978,8 @@ name = "vfs-plugin-host"
 version = "0.1.0"
 dependencies = [
  "ah-vfs",
- "ah-vfs-storage",
  "tokio",
+ "vfs-contract",
  "vfs-plugin-codec",
  "vfs-plugin-protocol",
 ]
@@ -2978,13 +2990,13 @@ version = "0.1.0"
 dependencies = [
  "ah-config",
  "ah-vfs",
- "ah-vfs-storage",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "url",
+ "vfs-contract",
  "vfs-driver-memory",
  "vfs-plugin-grpc",
  "vfs-plugin-grpc-server",
@@ -2996,13 +3008,13 @@ dependencies = [
 name = "vfs-plugin-protocol"
 version = "0.1.0"
 dependencies = [
- "ah-vfs-storage",
  "prost",
  "prost-build",
  "prost-types",
  "protoc-bin-vendored",
  "serde_json",
  "thiserror",
+ "vfs-contract",
 ]
 
 [[package]]
@@ -3010,7 +3022,6 @@ name = "vfs-plugin-wasm"
 version = "0.1.0"
 dependencies = [
  "ah-vfs",
- "ah-vfs-storage",
  "bytes",
  "http",
  "http-body-util",
@@ -3020,6 +3031,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "vfs-contract",
  "vfs-plugin-host",
  "vfs-plugin-protocol",
  "wasmtime",
@@ -3027,6 +3039,16 @@ dependencies = [
  "wasmtime-wasi-http",
  "wasmtime-wasi-io",
  "wat",
+]
+
+[[package]]
+name = "vfs-storage"
+version = "0.1.0"
+dependencies = [
+ "bon",
+ "derive_more",
+ "getset",
+ "thiserror",
 ]
 
 [[package]]

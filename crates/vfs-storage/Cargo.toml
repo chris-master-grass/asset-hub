@@ -1,9 +1,7 @@
 [package]
-name = "ah-vfs-storage"
-description = "Backend-independent storage contracts for Asset Hub"
+name = "vfs-storage"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -12,5 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+bon.workspace = true
 getset.workspace = true
 thiserror.workspace = true
+derive_more = { workspace = true, features = ["display", "into", "as_ref"] }

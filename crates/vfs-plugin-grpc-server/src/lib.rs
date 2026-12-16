@@ -1,5 +1,5 @@
 //! Native plugin server SDK. No dependency on the host's Driver/Storage proxies.
-use ah_vfs_storage::{BackendFailure, ContractViolation, Failure};
+use vfs_contract::{BackendFailure, ContractViolation, Failure};
 pub mod dispatch;
 mod limits;
 mod security;
@@ -416,7 +416,7 @@ impl Drop for AbortOnDrop {
 #[cfg(test)]
 mod response_tests {
     use super::*;
-    use ah_vfs_storage::Operation;
+    use vfs_contract::Operation;
 
     #[test]
     fn malformed_backend_results_report_contract_bugs_without_claiming_mutations_rolled_back()
@@ -456,9 +456,9 @@ mod response_tests {
                 assert_eq!(
                     failure.outcome(),
                     if mutates {
-                        ah_vfs_storage::MutationOutcome::Unknown
+                        vfs_contract::MutationOutcome::Unknown
                     } else {
-                        ah_vfs_storage::MutationOutcome::Unchanged
+                        vfs_contract::MutationOutcome::Unchanged
                     }
                 );
             }

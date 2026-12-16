@@ -15,7 +15,7 @@ use ah_vfs::domain::namespace::{ChildMountPolicy, VirtualPath};
 use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
 use ah_vfs::infrastructure::instance_record_repository::SqliteInstanceRecordRepository;
 use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
-use ah_vfs_storage::{Capabilities, Operation};
+use vfs_contract::{Capabilities, Operation};
 mod common;
 use std::{
     collections::BTreeMap,

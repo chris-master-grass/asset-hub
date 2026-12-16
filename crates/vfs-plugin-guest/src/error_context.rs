@@ -1,6 +1,6 @@
 //! Per-attempt operation and effect evidence at the guest protocol boundary.
-use ah_vfs_storage::{BackendFailure, Failure, Operation, Rejection, StorageError};
 use std::{cell::Cell, rc::Rc};
+use vfs_contract::{BackendFailure, Failure, Operation, Rejection, StorageError};
 use vfs_plugin_protocol as p;
 #[derive(Clone)]
 pub struct ErrorContext {

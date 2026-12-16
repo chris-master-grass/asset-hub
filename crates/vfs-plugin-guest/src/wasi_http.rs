@@ -1,9 +1,9 @@
 //! Synchronous Rust HTTP client over standard WASIp2 imports.
 //! The host remains asynchronous and authoritatively enforces egress permissions.
-#[cfg(target_os = "wasi")]
-use ah_vfs_storage::BackendFailure;
-use ah_vfs_storage::{Failure, Rejection};
 use http::{Request, Response};
+#[cfg(target_os = "wasi")]
+use vfs_contract::BackendFailure;
+use vfs_contract::{Failure, Rejection};
 #[cfg(not(target_os = "wasi"))]
 pub fn send(_request: Request<Vec<u8>>) -> Result<Response<Vec<u8>>, Failure> {
     Err(Failure::Rejected(Rejection::Unsupported))

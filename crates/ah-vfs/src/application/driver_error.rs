@@ -1,8 +1,8 @@
 //! Driver lifecycle failures, separate from instance-local storage I/O.
 
 use crate::domain::InstanceId;
-use ah_vfs_storage::StorageError;
 use thiserror::Error;
+use vfs_contract::StorageError;
 
 /// Structured creation-parameter failures without disclosing parameter values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,4 +1,4 @@
-use ah_vfs_storage::Operation;
+use vfs_contract::Operation;
 #[path = "../../../tests/common/mod.rs"]
 mod common;
 use super::*;
@@ -9,7 +9,7 @@ use crate::application::port::{DriverFuture, MountRepositoryFuture, StorageFutur
 use crate::application::service::{EntryService, InstanceService, MountService};
 use crate::domain::namespace::{ChildMountPolicy, MountId, MountTableError, VirtualPath};
 use crate::domain::{DriverKey, InstanceId};
-use ah_vfs_storage::Capabilities;
+use vfs_contract::Capabilities;
 
 use std::{
     error::Error,
@@ -123,7 +123,7 @@ impl Storage for TestStorage {
     fn capabilities(&self) -> Capabilities {
         self.validations.fetch_add(1, Ordering::SeqCst);
         if self.invalid_capabilities.load(Ordering::SeqCst) {
-            capabilities().with_permissions(ah_vfs_storage::AttributeSupport::Read)
+            capabilities().with_permissions(vfs_contract::AttributeSupport::Read)
         } else {
             capabilities()
         }

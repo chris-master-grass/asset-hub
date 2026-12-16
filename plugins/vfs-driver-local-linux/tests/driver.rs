@@ -50,13 +50,13 @@ async fn local_instances_reopen_and_deleted_dirs_fail_to_open() -> TestResult {
     let root = storage
         .stat_entry(
             ah_vfs::resolve::operand::StatOperand::new(
-                (ah_vfs_storage::StoragePath::root()).to_rooted_expr(),
+                (vfs_contract::StoragePath::root()).to_rooted_expr(),
                 ah_vfs::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
         .await?;
-    assert_eq!(root.entry_type(), ah_vfs_storage::EntryType::Directory);
+    assert_eq!(root.storage_kind(), &vfs_contract::StorageKind::directory());
     std::fs::remove_dir(&source)?;
     assert!(matches!(
         reopened.open(restored_registry.open_context(instance.id.clone()).await?).await,

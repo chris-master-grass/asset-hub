@@ -5,11 +5,6 @@ use ah_vfs::domain::InstanceId;
 use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::operand::RemoveOperand;
 use ah_vfs::resolve::path::RootedPath;
-use ah_vfs_storage::RemoveKind;
-use ah_vfs_storage::{
-    BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
-};
-use ah_vfs_storage::{Entry, EntryType, StoragePath};
 use std::{
     num::NonZeroUsize,
     sync::{
@@ -17,6 +12,11 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
+use vfs_contract::RemoveKind;
+use vfs_contract::{
+    BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
+};
+use vfs_contract::{Entry, StorageKind, StoragePath};
 use vfs_plugin_codec as c;
 use vfs_plugin_grpc::GrpcTransport;
 use vfs_plugin_grpc_server::{
@@ -82,6 +82,7 @@ impl Backend {
 
             settings_schema: None,
             instance_schema: None,
+            storage_kinds: vec![],
             config_version: 1,
         };
         Ok(Self {
@@ -131,7 +132,7 @@ impl Driver for Backend {
     }
 }
 struct BackendStorage {
-    capabilities: ah_vfs_storage::Capabilities,
+    capabilities: vfs_contract::Capabilities,
     marker: usize,
     faults: Arc<Faults>,
 }
@@ -141,7 +142,7 @@ impl Drop for BackendStorage {
     }
 }
 impl Storage for BackendStorage {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         self.capabilities
     }
 
@@ -174,8 +175,8 @@ impl OperationLookup for BackendLookup {
 
     fn root(&mut self) -> StorageFuture<'_, ObservedEntry> {
         Box::pin(async move {
-            let entry =
-                Entry::new(StoragePath::root(), EntryType::Directory, None).map_err(|source| {
+            let entry = Entry::new(StoragePath::root(), StorageKind::directory(), None, None)
+                .map_err(|source| {
                     StorageError::without_effects(
                         self.operation,
                         Failure::Contract(ContractViolation::InvalidEntry),
@@ -189,7 +190,7 @@ impl OperationLookup for BackendLookup {
     fn observe<'a>(
         &'a mut self,
         parent: &'a ObservedEntry,
-        name: &'a ah_vfs_storage::EntryName,
+        name: &'a vfs_contract::EntryName,
     ) -> StorageFuture<'a, ObservedEntry> {
         Box::pin(async move {
             let op = self.operation;
@@ -207,15 +208,14 @@ impl OperationLookup for BackendLookup {
                     Some(Box::new(source)),
                 )
             })?;
-            let entry = Entry::new(path, EntryType::file(Some(self.marker as u64)), None).map_err(
-                |source| {
+            let entry = Entry::new(path, StorageKind::file(), Some(self.marker as u64), None)
+                .map_err(|source| {
                     StorageError::without_effects(
                         op,
                         Failure::Contract(ContractViolation::InvalidEntry),
                         Some(Box::new(source)),
                     )
-                },
-            )?;
+                })?;
             Ok(self.scope.bind(entry, ()))
         })
     }
@@ -223,7 +223,7 @@ impl OperationLookup for BackendLookup {
     fn read_link<'a>(
         &'a self,
         _: &'a ObservedEntry,
-    ) -> StorageFuture<'a, ah_vfs_storage::LinkTarget> {
+    ) -> StorageFuture<'a, vfs_contract::LinkTarget> {
         Box::pin(async {
             Err(StorageError::without_effects(
                 self.operation,
@@ -241,7 +241,7 @@ impl OperationLookup for BackendLookup {
         &'a self,
         _: Option<EntrySlot<'a>>,
         _: &'a ObservedEntry,
-        request: ah_vfs_storage::StatRequest,
+        request: vfs_contract::StatRequest,
     ) -> StorageFuture<'a, Entry> {
         Box::pin(async move {
             let path = request.path().clone();
@@ -259,7 +259,7 @@ impl OperationLookup for BackendLookup {
                     None,
                 ));
             }
-            Entry::new(path, EntryType::file(Some(self.marker as u64)), None).map_err(|cause| {
+            Entry::new(path, StorageKind::file(), Some(self.marker as u64), None).map_err(|cause| {
                 StorageError::without_effects(
                     Operation::Stat,
                     Failure::Contract(ContractViolation::InvalidResponse),
@@ -271,7 +271,7 @@ impl OperationLookup for BackendLookup {
     fn execute_read<'a>(
         &'a self,
         _: EntrySlot<'a>,
-        _: ah_vfs_storage::ReadRequest,
+        _: vfs_contract::ReadRequest,
     ) -> StorageFuture<'a, Box<dyn StorageFileReader>> {
         Box::pin(async move {
             Ok(Box::new(Reader {
@@ -283,7 +283,7 @@ impl OperationLookup for BackendLookup {
     fn execute_write<'a>(
         &'a self,
         _: EntrySlot<'a>,
-        _: ah_vfs_storage::WriteRequest,
+        _: vfs_contract::WriteRequest,
     ) -> StorageFuture<'a, Box<dyn StorageFileWriter>> {
         Box::pin(
             async move { Ok(Box::new(Writer(self.faults.clone())) as Box<dyn StorageFileWriter>) },
@@ -293,7 +293,7 @@ impl OperationLookup for BackendLookup {
     fn execute_remove<'a>(
         &'a self,
         _: EntrySlot<'a>,
-        _: ah_vfs_storage::RemoveRequest,
+        _: vfs_contract::RemoveRequest,
     ) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             self.faults.removes.fetch_add(1, Ordering::SeqCst);
@@ -368,25 +368,20 @@ async fn stat(storage: &dyn Storage) -> Result<u64> {
     let entry = storage
         .stat_entry(
             ah_vfs::resolve::operand::StatOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
+                StoragePath::try_from("file")?.to_rooted_expr(),
                 ah_vfs::resolve::policy::SymlinkAction::Preserve,
             ),
             Default::default(),
         )
         .await?;
-    match entry.entry_type() {
-        EntryType::File {
-            size: Some(size), ..
-        } => Ok(size),
-        _ => Err("expected file size".into()),
-    }
+    entry.size().ok_or_else(|| "expected file size".into())
 }
 async fn read(storage: &dyn Storage) -> Result<Box<dyn StorageFileReader>> {
     Ok(storage
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                StoragePath::try_from("file")?.to_rooted_expr(),
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -431,7 +426,7 @@ async fn panic_recovery_uses_a_fresh_backend_and_never_replays_the_mutation() ->
     let error = old
         .remove_entry(
             RemoveOperand::new(
-                (StoragePath::parse("file")?).to_rooted_expr(),
+                (StoragePath::try_from("file")?).to_rooted_expr(),
                 RemoveKind::NonDirectory,
             )?,
             Default::default(),
@@ -443,7 +438,7 @@ async fn panic_recovery_uses_a_fresh_backend_and_never_replays_the_mutation() ->
         error.failure(),
         Failure::Backend(BackendFailure::Unavailable)
     );
-    assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unknown);
+    assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unknown);
     faults.fail_factory.store(true, Ordering::SeqCst);
     assert!(open(&driver).await.is_err());
     faults.fail_factory.store(false, Ordering::SeqCst);
@@ -1119,9 +1114,9 @@ async fn cancelling_an_inflight_commit_retires_the_writer_without_replay() -> Re
     let mut writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                StoragePath::try_from("file")?.to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -1402,9 +1397,9 @@ async fn dropping_child_resources_outside_tokio_does_not_need_an_expiry_scan() -
     let writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                StoragePath::try_from("file")?.to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -1528,7 +1523,7 @@ async fn shutdown_cannot_be_undone_by_an_inflight_backend_recovery() -> Result {
         storage
             .remove_entry(
                 RemoveOperand::new(
-                    (StoragePath::parse("file")?).to_rooted_expr(),
+                    (StoragePath::try_from("file")?).to_rooted_expr(),
                     RemoveKind::NonDirectory
                 )?,
                 Default::default()

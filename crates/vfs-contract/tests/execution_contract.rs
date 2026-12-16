@@ -1,6 +1,6 @@
 //! Name admission for an adapter exposing an exact logical namespace.
-use ah_vfs_storage::*;
 use std::error::Error;
+use vfs_contract::*;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -9,7 +9,7 @@ fn native_equivalence_does_not_authorize_a_different_spelling() -> TestResult {
     // Model one case-preserving native slot with ASCII-insensitive lookup.
     // The adapter checks its authoritative spelling before using that slot.
     let native = b"Report";
-    let stored = EntryName::from_backend_bytes(native)?;
+    let stored = decode_entry_name(native)?;
     let access = |requested: &EntryName, may_create: bool| {
         if requested == &stored {
             Ok(())
@@ -19,13 +19,13 @@ fn native_equivalence_does_not_authorize_a_different_spelling() -> TestResult {
             Err(Rejection::NotFound)
         }
     };
-    assert_eq!(access(&EntryName::parse("Report")?, false), Ok(()));
+    assert_eq!(access(&EntryName::try_from("Report")?, false), Ok(()));
     assert_eq!(
-        access(&EntryName::parse("report")?, false),
+        access(&EntryName::try_from("report")?, false),
         Err(Rejection::NotFound)
     );
     assert_eq!(
-        access(&EntryName::parse("report")?, true),
+        access(&EntryName::try_from("report")?, true),
         Err(Rejection::EquivalentNameOccupied)
     );
     Ok(())
@@ -33,33 +33,33 @@ fn native_equivalence_does_not_authorize_a_different_spelling() -> TestResult {
 
 #[test]
 fn native_name_limits_and_logical_address_limits_have_distinct_failures() -> TestResult {
-    // Model a backend with a 255-byte component limit and a reserved name.
+    // Model a backend with a 254-byte component limit and a reserved name.
     let validate_slot = |parent: &StoragePath, name: &EntryName| {
         let child = parent.join(name).map_err(|_| Rejection::PathTooLong)?;
         match name.as_str() {
-            text if text.len() > 255 => Err(Rejection::NameTooLong),
+            text if text.len() > 254 => Err(Rejection::NameTooLong),
             "reserved" => Err(Rejection::UnsupportedName),
             _ => Ok(child),
         }
     };
     let root = StoragePath::root();
-    let max_native = "文".repeat(85);
-    let name = EntryName::parse(&max_native)?;
+    let max_native = "文".repeat(84) + "aa";
+    let name = EntryName::try_from(max_native.as_str())?;
     assert_eq!(validate_slot(&root, &name)?.as_str(), max_native);
-    let longer = EntryName::parse(&format!("{max_native}a"))?;
+    let longer = EntryName::try_from(format!("{max_native}a").as_str())?;
     assert_eq!(validate_slot(&root, &longer), Err(Rejection::NameTooLong));
     assert_eq!(
-        validate_slot(&root, &EntryName::parse("reserved")?),
+        validate_slot(&root, &EntryName::try_from("reserved")?),
         Err(Rejection::UnsupportedName)
     );
 
     let segment = "a".repeat(255);
-    let parent = StoragePath::parse(&[segment.as_str(); 15].join("/"))?;
+    let parent = StoragePath::try_from([segment.as_str(); 15].join("/").as_str())?;
     assert_eq!(
         validate_slot(&parent, &name)?.as_str().len(),
-        MAX_PATH_BYTES - 1
+        MAX_PATH_BYTES - 2
     );
-    let parent = parent.join(&EntryName::parse("a")?)?;
+    let parent = parent.join(&EntryName::try_from("aa")?)?;
     assert_eq!(validate_slot(&parent, &name), Err(Rejection::PathTooLong));
     assert_eq!(validate_slot(&parent, &longer), Err(Rejection::PathTooLong));
     Ok(())

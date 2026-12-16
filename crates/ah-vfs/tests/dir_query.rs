@@ -1,5 +1,5 @@
 use ah_vfs::application::dto::DirQuery;
-use ah_vfs_storage::{
+use vfs_contract::{
     DirectoryCursor, EntryName, PageSize, StoragePath,
     adapter::{DirectoryIdentity, DirectorySelection},
 };
@@ -9,9 +9,11 @@ fn virtual_page_size_and_cursor_address_are_bounded() -> Result<(), Box<dyn std:
     assert_eq!(DirQuery::default().size, PageSize::DEFAULT);
     assert!(PageSize::new(0).is_err());
     assert!(PageSize::new(PageSize::MAX + 1).is_err());
-    let address = StoragePath::parse(&"x".repeat(ah_vfs_storage::MAX_PATH_BYTES))?;
+    let address = StoragePath::try_from(
+        (format!("{}/", "x".repeat(255)).repeat(15) + &"x".repeat(254) + "/z").as_str(),
+    )?;
     let selection =
         DirectorySelection::from_lookup(address, DirectoryIdentity::from_bytes([1; 16]));
-    assert!(DirectoryCursor::from_checkpoint(selection, EntryName::parse("child")?).is_err());
+    assert!(DirectoryCursor::from_checkpoint(selection, EntryName::try_from("child")?).is_err());
     Ok(())
 }

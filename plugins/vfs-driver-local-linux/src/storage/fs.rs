@@ -1,9 +1,9 @@
 //! Relative directory traversal and backend-neutral error/metadata conversion.
 
-use ah_vfs_storage::{
+use vfs_contract::{
     BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
 };
-use ah_vfs_storage::{Entry, EntryName, EntryType, StoragePath};
+use vfs_contract::{Entry, EntryName, StorageKind, StoragePath};
 
 use cap_std::fs::{Dir, Metadata};
 use std::io;
@@ -21,18 +21,44 @@ pub(super) fn entry(
     path: StoragePath,
     metadata: Metadata,
 ) -> Result<Entry, StorageError> {
-    let kind = if metadata.file_type().is_symlink() {
-        EntryType::Symlink
+    let (kind, size) = if metadata.file_type().is_symlink() {
+        (StorageKind::symlink(), None)
     } else if metadata.is_file() {
-        EntryType::file(Some(metadata.len()))
+        (StorageKind::file(), Some(metadata.len()))
     } else if metadata.is_dir() {
-        EntryType::Directory
+        (StorageKind::directory(), None)
     } else {
-        EntryType::Other
+        use crate::driver::LinuxLocalDriver as Driver;
+        use cap_std::fs::FileTypeExt;
+        let ty = metadata.file_type();
+        let id = if ty.is_socket() {
+            Driver::SOCKET
+        } else if ty.is_fifo() {
+            Driver::FIFO
+        } else if ty.is_block_device() {
+            Driver::BLOCK
+        } else if ty.is_char_device() {
+            Driver::CHARACTER
+        } else {
+            return Err(StorageError::without_effects(
+                operation,
+                Failure::Rejected(Rejection::Unsupported),
+                None,
+            ));
+        };
+        let special = id.parse().map_err(|cause| {
+            StorageError::without_effects(
+                operation,
+                Failure::Contract(ContractViolation::InvalidDeclaration),
+                Some(Box::new(cause)),
+            )
+        })?;
+        (special, None)
     };
     Entry::new(
         path,
         kind,
+        size,
         metadata.modified().ok().map(|time| time.into_std()),
     )
     .map_err(|cause| {
@@ -44,7 +70,7 @@ pub(super) fn entry(
     })
 }
 
-fn list_path_error(operation: Operation, cause: ah_vfs_storage::PathError) -> StorageError {
+fn list_path_error(operation: Operation, cause: vfs_contract::StoragePathError) -> StorageError {
     StorageError::without_effects(
         operation,
         Failure::Rejected(Rejection::PathTooLong),
@@ -54,8 +80,8 @@ fn list_path_error(operation: Operation, cause: ah_vfs_storage::PathError) -> St
 
 pub(super) fn list_entries(
     dir: &Dir,
-    bound: &ah_vfs_storage::adapter::BoundListRequest,
-) -> Result<ah_vfs_storage::DirectoryPage, StorageError> {
+    bound: &vfs_contract::adapter::BoundListRequest,
+) -> Result<vfs_contract::DirectoryPage, StorageError> {
     let operation = Operation::List;
     let address = bound.selection().address();
     let mut names = std::collections::BTreeSet::new();
@@ -71,7 +97,7 @@ pub(super) fn list_entries(
                     None,
                 )
             })?;
-        let name = EntryName::parse(&name).map_err(|cause| {
+        let name = EntryName::try_from(name.as_str()).map_err(|cause| {
             StorageError::without_effects(
                 operation,
                 Failure::Backend(BackendFailure::UnrepresentableName),
@@ -105,7 +131,7 @@ pub(super) fn list_entries(
             )
         })
         .collect::<Result<_, StorageError>>()?;
-    ah_vfs_storage::DirectoryPage::new(bound, entries, more).map_err(|cause| {
+    vfs_contract::DirectoryPage::new(bound, entries, more).map_err(|cause| {
         StorageError::without_effects(
             operation,
             Failure::Contract(ContractViolation::InvalidPage),

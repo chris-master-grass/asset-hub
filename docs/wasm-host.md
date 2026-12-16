@@ -1,8 +1,10 @@
 # WASM 插件宿主
 
-插件必须是 WebAssembly Component，保留同步的 `assethub:vfs/driver@2.0.0.call` 导出，控制消息采用 protobuf。宿主提供标准 WASIp2 CLI、时钟、随机数、文件系统、socket 和 HTTP 接口，使用异步 WASI 链接和异步宿主调用。核心模块不接受，也不自动适配。当前 Wasmtime 为 50.0.1，p3 支持暂缓。
+插件必须是 WebAssembly Component，保留同步的 `assethub:vfs/driver@4.0.0.call` 导出，控制消息采用 protobuf。宿主提供标准 WASIp2 CLI、时钟、随机数、文件系统、socket 和 HTTP 接口，使用异步 WASI 链接和异步宿主调用。核心模块不接受，也不自动适配。当前 Wasmtime 为 50.0.1，p3 支持暂缓。
 
-`ah-vfs-storage` 定义实例内的路径、请求、能力、元数据和错误。应用负责虚拟路径与挂载解析。gRPC 和 Wasm 共用 `assethub.vfs.v11` Protobuf 定义，Rust guest SDK 接收领域请求，在传输边界完成编解码。每次打开存储实例都建立独立会话，读写流绑定该会话的实例代次。
+`vfs-storage` 定义存储路径、名称和存储种类，`vfs-contract` 定义请求、能力、元数据和错误。gRPC 和 Wasm 共用 `assethub.vfs.v17` Protobuf 定义。插件在 `Description.storage_kinds` 中声明自定义种类。内置的 `core:file`、`core:directory` 和 `core:symlink` 无需声明。响应中的 `Entry.kind` 必须是该驱动已注册的完整标识，只有普通文件可以带 `size`。宿主使用 `vfs-entry` 中的类型树为条目分类，逻辑子类型不改变底层操作语义。旧协议插件需要重新构建。
+
+应用负责虚拟路径与挂载解析。Rust guest SDK 接收领域请求，在传输边界完成编解码。每次打开存储实例都建立独立会话，读写流绑定该会话的实例代次。
 
 ## 默认权限
 

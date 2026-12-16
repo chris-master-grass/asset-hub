@@ -393,7 +393,7 @@ async fn mount_service_initializes_and_restores_using_real_sqlite() -> TestResul
             &mut catalog,
             common::managed(Arc::new(UnopenedDriver(
                 DriverInfo::builder()
-                    .capabilities(ah_vfs_storage::Capabilities::default())
+                    .capabilities(vfs_contract::Capabilities::default())
                     .key(DriverKey::parse("builtin.local")?)
                     .name("Local test driver".into())
                     .version(semver::Version::new(0, 1, 0))

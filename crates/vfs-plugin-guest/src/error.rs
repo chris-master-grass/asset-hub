@@ -1,5 +1,5 @@
 //! Guest application failures; serialization happens only at the dispatcher boundary.
-use ah_vfs_storage::StorageError;
+use vfs_contract::StorageError;
 use vfs_plugin_protocol as p;
 #[derive(Debug)]
 pub enum Failure {

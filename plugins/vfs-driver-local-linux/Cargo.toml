@@ -16,7 +16,7 @@ expect_used = "warn"
 panic = "warn"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ah-vfs-storage = { path = "../../crates/ah-vfs-storage", version = "0.1.0" }
+vfs-contract = { path = "../../crates/vfs-contract", version = "0.1.0" }
 ah-vfs = { path = "../../crates/ah-vfs", version = "0.1.0" }
 vfs-plugin-grpc-server = { path = "../../crates/vfs-plugin-grpc-server", version = "0.1.0" }
 cap-std = "3.4.6"
@@ -27,6 +27,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["fs", "rt"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+vfs-entry = { path = "../../crates/vfs-entry", version = "0.1.0" }
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }
 vfs-plugin-grpc = { path = "../../crates/vfs-plugin-grpc", version = "0.1.0" }
 ah-vfs = { path = "../../crates/ah-vfs", features = ["testing"] }

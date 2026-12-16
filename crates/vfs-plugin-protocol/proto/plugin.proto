@@ -1,5 +1,5 @@
 syntax = "proto3";
-package assethub.vfs.v16;
+package assethub.vfs.v17;
 
 // The sole plugin message schema, shared by gRPC and the WASM call export.
 // Request/Reply control fields are limited to 1 MiB, data to 8 MiB. Missing
@@ -38,10 +38,6 @@ enum Capability {
   CAPABILITY_CREATE_NEW_ATOMIC = 24;
   CAPABILITY_CREATE_OR_REPLACE_STAGED = 25;
   CAPABILITY_CREATE_OR_REPLACE_ATOMIC = 26;
-}
-enum EntryKind {
-  ENTRY_KIND_UNSPECIFIED = 0; ENTRY_KIND_FILE = 1; ENTRY_KIND_DIR = 2;
-  ENTRY_KIND_SYMLINK = 3; ENTRY_KIND_OTHER = 4;
 }
 enum ResourceKind {
   RESOURCE_KIND_UNSPECIFIED = 0; RESOURCE_KIND_STORAGE = 1;
@@ -113,6 +109,7 @@ message Description {
   // are exclusive; writable attributes require their corresponding read flag.
   repeated Capability capabilities = 12;
   Object settings_schema = 13; Object instance_schema = 14;
+  repeated string storage_kinds = 16; // Custom roots only. The core namespace is reserved.
   uint32 config_version = 15; // Positive schema version, independent of protocol/software.
 }
 // Capabilities are declared only in Description. Chunk size must be 1..8 MiB
@@ -124,7 +121,7 @@ message StorageInfo {
 }
 message Timestamp { sint64 seconds = 1; uint32 nanos = 2; } // nanos < 1,000,000,000.
 message Entry {
-  string path = 1; EntryKind kind = 2;
+  string path = 1; string kind = 2; // Exact registered storage kind, including namespace.
   optional uint64 size = 3; Timestamp modified = 4;
 }
 message ResourceRef { ResourceKind kind = 1; uint64 handle = 2; }

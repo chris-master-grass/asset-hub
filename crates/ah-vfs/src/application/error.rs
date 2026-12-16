@@ -3,12 +3,14 @@
 use crate::application::driver_error::DriverError;
 use crate::domain::namespace::{MountId, MountTableError, VirtualPath};
 use crate::domain::{DriverInstance, DriverKey};
-use ah_vfs_storage::StorageError;
 use thiserror::Error;
+use vfs_contract::StorageError;
 
 /// Failures when changing driver registrations.
 #[derive(Error)]
 pub enum DriverCatalogError {
+    #[error("conflicting storage kind declarations")]
+    StorageKinds(#[source] vfs_contract::StorageKindRegistryError),
     #[error("driver '{0}' is already registered")]
     AlreadyRegistered(DriverKey),
     #[error("driver '{0}' is not registered")]
@@ -22,6 +24,7 @@ pub enum DriverCatalogError {
 impl std::fmt::Debug for DriverCatalogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::StorageKinds(error) => f.debug_tuple("StorageKinds").field(error).finish(),
             Self::AlreadyRegistered(key) => f.debug_tuple("AlreadyRegistered").field(key).finish(),
             Self::NotRegistered(key) => f.debug_tuple("NotRegistered").field(key).finish(),
             Self::Initialization(_) => f
@@ -92,6 +95,19 @@ impl InstanceError {
 /// Namespace routing, mount-boundary and backend access failures.
 #[derive(Debug, Error)]
 pub enum EntryError {
+    /// The backend operation succeeded. Only the returned view failed.
+    #[error("{operation:?} succeeded but its result has an unregistered entry type")]
+    Classification {
+        operation: vfs_contract::Operation,
+        #[source]
+        source: vfs_entry::EntryTypeRegistryError,
+    },
+    /// The backend operation succeeded. A classification cannot change the physical root.
+    #[error("{operation:?} succeeded but entry type {entry_type} belongs to another storage kind")]
+    WrongStorageKind {
+        operation: vfs_contract::Operation,
+        entry_type: vfs_entry::EntryType,
+    },
     #[error(transparent)]
     Table(#[from] MountTableError),
     #[error(transparent)]
@@ -105,7 +121,7 @@ pub enum EntryError {
     #[error(transparent)]
     InvalidPath(#[from] crate::domain::namespace::VirtualPathError),
     #[error(transparent)]
-    InvalidStorageAddress(#[from] ah_vfs_storage::PathError),
+    InvalidStorageAddress(#[from] vfs_contract::StoragePathError),
     #[error("'{0}' is a mount point or contains mounts; entry operations cannot modify it")]
     MountBoundary(VirtualPath),
     #[error("moving entries between different mounts is not supported")]

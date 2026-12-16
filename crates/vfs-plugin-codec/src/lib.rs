@@ -6,11 +6,11 @@ use ah_vfs::application::driver_info::DriverInfo;
 use ah_vfs::application::port::*;
 use ah_vfs::domain::namespace::ChildMountPolicy;
 use ah_vfs::domain::{DriverKey, InstanceId};
-use ah_vfs_storage::{
+use std::num::NonZeroU32;
+use vfs_contract::{
     BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
 };
-use ah_vfs_storage::{Capabilities, Entry};
-use std::num::NonZeroU32;
+use vfs_contract::{Capabilities, Entry};
 use vfs_plugin_protocol as p;
 
 /// A directory binding can expire while the storage session remains live.
@@ -212,7 +212,13 @@ pub fn decode_capabilities(names: &[i32]) -> Result<Capabilities, DriverError> {
 }
 pub fn describe(driver: &dyn Driver, generation: String) -> p::Description {
     let info = driver.info();
+    let mut storage_kinds: Vec<_> = info
+        .custom_storage_kinds()
+        .map(ToString::to_string)
+        .collect();
+    storage_kinds.sort_unstable();
     p::Description {
+        storage_kinds,
         key: info.key().as_str().into(),
         name: info.name().clone(),
         version: info.version().to_string(),
@@ -237,7 +243,12 @@ pub fn driver_info(d: &p::Description) -> Result<DriverInfo, DriverError> {
     if d.generation.is_empty() || d.generation.len() > 128 || d.name.len() > 4096 {
         return Err(protocol_violation());
     }
+    let mut kinds = vfs_contract::StorageKindRegistry::builder();
+    for value in &d.storage_kinds {
+        kinds.register(value.parse().map_err(protocol_violation_with_source)?);
+    }
     Ok(DriverInfo::builder()
+        .storage_kinds(kinds.build().map_err(protocol_violation_with_source)?)
         .key(DriverKey::parse(&d.key).map_err(protocol_violation_with_source)?)
         .name(d.name.clone())
         .version(semver::Version::parse(&d.version).map_err(protocol_violation_with_source)?)

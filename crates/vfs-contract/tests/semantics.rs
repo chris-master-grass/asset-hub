@@ -1,9 +1,9 @@
-use ah_vfs_storage::adapter::{
+use std::error::Error;
+use vfs_contract::adapter::{
     AttributeExpectation, DirectoryIdentity, DirectorySelection, EntryExpectation, ReadProgress,
     RenameDestination,
 };
-use ah_vfs_storage::*;
-use std::error::Error;
+use vfs_contract::*;
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const READS: [Operation; 7] = [
     Operation::Stat,
@@ -55,7 +55,7 @@ fn outcome_is_independent_of_failure_reason_and_conservative_after_dispatch() {
 fn diagnostics_are_typed_private_and_do_not_change_failure_or_outcome() -> Result {
     fn thread_safe<T: Error + Send + Sync + 'static>() {}
     thread_safe::<StorageError>();
-    let cause = StoragePath::parse("private-location/..")
+    let cause = StoragePath::try_from("private-location/..")
         .err()
         .ok_or("invalid address")?;
     let failure = Failure::Contract(ContractViolation::InvalidEntry);
@@ -65,7 +65,7 @@ fn diagnostics_are_typed_private_and_do_not_change_failure_or_outcome() -> Resul
     assert!(
         error
             .source()
-            .and_then(|e| e.downcast_ref::<PathError>())
+            .and_then(|e| e.downcast_ref::<StoragePathError>())
             .is_some()
     );
     let error = StorageError::after_dispatch(Operation::Write, failure, Some(Box::new(error)));
@@ -76,7 +76,7 @@ fn diagnostics_are_typed_private_and_do_not_change_failure_or_outcome() -> Resul
     assert!(
         nested
             .source()
-            .and_then(|e| e.downcast_ref::<PathError>())
+            .and_then(|e| e.downcast_ref::<StoragePathError>())
             .is_some()
     );
     let error = StorageError::after_dispatch(
@@ -177,7 +177,7 @@ fn write_admission_checks_modes_and_atomicity_before_side_effects() -> Result {
             ] {
                 for publication in [Publication::Staged, Publication::Atomic] {
                     let request =
-                        WriteRequest::new(StoragePath::parse("file")?, mode, publication)?;
+                        WriteRequest::new(StoragePath::try_from("file")?, mode, publication)?;
                     let expected =
                         offered.is_some_and(|p| p == publication || p == Publication::Atomic);
                     assert_eq!(caps.require_write(&request).is_ok(), expected);
@@ -187,7 +187,7 @@ fn write_admission_checks_modes_and_atomicity_before_side_effects() -> Result {
     }
     let capabilities = Capabilities::default();
     let request = WriteRequest::new(
-        StoragePath::parse("file")?,
+        StoragePath::try_from("file")?,
         WriteMode::CreateNew,
         Publication::Staged,
     )?;
@@ -202,8 +202,8 @@ fn write_admission_checks_modes_and_atomicity_before_side_effects() -> Result {
 }
 #[test]
 fn read_admission_distinguishes_sequential_prefixes_from_arbitrary_ranges() -> Result {
-    let prefix = ReadRequest::new(StoragePath::parse("file")?, ReadRange::new(0, Some(3))?);
-    let range = ReadRequest::new(StoragePath::parse("file")?, ReadRange::new(1, Some(3))?);
+    let prefix = ReadRequest::new(StoragePath::try_from("file")?, ReadRange::new(0, Some(3))?);
+    let range = ReadRequest::new(StoragePath::try_from("file")?, ReadRange::new(1, Some(3))?);
     let sequential = Capabilities::default().with_read(ReadSupport::Sequential);
     assert!(sequential.require_read(&prefix).is_ok());
     assert_eq!(sequential.require_read(&range), Err(Rejection::Unsupported));
@@ -271,8 +271,8 @@ fn rename_admission_preserves_the_requested_replacement_guarantee() -> Result {
             (RenameMode::Replace, replace),
         ] {
             let request = RenameRequest::new(
-                StoragePath::parse("file")?,
-                StoragePath::parse("destination")?,
+                StoragePath::try_from("file")?,
+                StoragePath::try_from("destination")?,
                 mode,
             )?;
             assert_eq!(capabilities.require_rename(&request).is_ok(), supported);
@@ -283,9 +283,13 @@ fn rename_admission_preserves_the_requested_replacement_guarantee() -> Result {
 
 #[test]
 fn extensible_payloads_are_built_and_matched_through_the_public_contract() -> Result {
-    let EntryType::File { size, .. } = EntryType::file(Some(42)) else {
-        return Err("expected a file".into());
-    };
+    let size = Entry::new(
+        StoragePath::try_from("file")?,
+        StorageKind::file(),
+        Some(42),
+        None,
+    )?
+    .size();
     assert_eq!(size, Some(42));
     for support in [
         DirectorySupport::hierarchical(true, false),
@@ -324,7 +328,7 @@ fn attribute_requests_admit_only_their_own_capability_family() -> Result {
         none.with_xattrs(AttributeSupport::ReadWrite),
     ];
     let name = XattrName::parse("user.note")?;
-    let path = StoragePath::parse("work/link")?;
+    let path = StoragePath::try_from("work/link")?;
     for (action, expected, admitted) in [
         (
             AttributeAction::GetPermissions,
@@ -371,9 +375,9 @@ fn attribute_requests_admit_only_their_own_capability_family() -> Result {
 
 #[test]
 fn canonical_target_checks_preserve_rejection_precedence() -> Result {
-    let address = StoragePath::parse("entry")?;
-    let file = EntryType::file(None);
-    let directory = EntryType::Directory;
+    let address = StoragePath::try_from("entry")?;
+    let file = &StorageKind::file();
+    let directory = &StorageKind::directory();
     let read = ReadRequest::new(address.clone(), ReadRange::FULL);
     let create = WriteRequest::new(address.clone(), WriteMode::CreateNew, Publication::Atomic)?;
     let replace = WriteRequest::new(
@@ -387,8 +391,11 @@ fn canonical_target_checks_preserve_rejection_precedence() -> Result {
     for (entry, read_result) in [
         (file, Ok(())),
         (directory, Err(Rejection::IsDirectory)),
-        (EntryType::Symlink, Err(Rejection::NotRegularFile)),
-        (EntryType::Other, Err(Rejection::NotRegularFile)),
+        (&StorageKind::symlink(), Err(Rejection::NotRegularFile)),
+        (
+            &StorageKind::try_from("test:special")?,
+            Err(Rejection::NotRegularFile),
+        ),
     ] {
         assert_eq!(read.check_target(entry), read_result);
         assert_eq!(
@@ -413,7 +420,7 @@ fn canonical_target_checks_preserve_rejection_precedence() -> Result {
     }
     assert!(mkdir.check_target(None).is_ok());
 
-    let target = StoragePath::parse("target")?;
+    let target = StoragePath::try_from("target")?;
     let no_replace = RenameRequest::new(address.clone(), target.clone(), RenameMode::NoReplace)?;
     let rename = RenameRequest::new(address, target, RenameMode::Replace)?;
     assert_eq!(
@@ -442,21 +449,26 @@ fn canonical_target_checks_preserve_rejection_precedence() -> Result {
 
 #[test]
 fn entry_responses_match_the_selected_address_and_guaranteed_kind() -> Result {
-    let path = StoragePath::parse("target")?;
-    let file = Entry::new(path.clone(), EntryType::file(Some(1)), None)?;
-    let resized = Entry::new(path.clone(), EntryType::file(Some(9)), None)?;
-    let directory = Entry::new(path.clone(), EntryType::Directory, None)?;
-    let wrong = Entry::new(StoragePath::parse("other")?, EntryType::file(None), None)?;
+    let path = StoragePath::try_from("target")?;
+    let file = Entry::new(path.clone(), StorageKind::file(), Some(1), None)?;
+    let resized = Entry::new(path.clone(), StorageKind::file(), Some(9), None)?;
+    let directory = Entry::new(path.clone(), StorageKind::directory(), None, None)?;
+    let wrong = Entry::new(
+        StoragePath::try_from("other")?,
+        StorageKind::file(),
+        None,
+        None,
+    )?;
     let stat = EntryExpectation::for_stat(&file);
     stat.validate(&resized)?;
     let atomic = EntryExpectation::for_rename(
         path.clone(),
-        file.entry_type(),
+        file.storage_kind(),
         MutationBinding::FinalSlotAtomic,
     );
     let pinned = EntryExpectation::for_rename(
         path.clone(),
-        file.entry_type(),
+        file.storage_kind(),
         MutationBinding::ParentPinned,
     );
     atomic.validate(&resized)?;

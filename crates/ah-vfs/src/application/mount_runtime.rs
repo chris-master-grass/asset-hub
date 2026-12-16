@@ -3,7 +3,7 @@
 use crate::application::driver_catalog::DriverCatalog;
 use crate::application::driver_error::DriverError;
 use crate::application::error::EntryError;
-use crate::application::port::{Driver, MountRepository, Storage, validate_storage_capabilities};
+use crate::application::port::{Driver, MountRepository, Storage, validate_storage_declaration};
 use crate::domain::DriverInstance;
 use crate::domain::namespace::{Mount, MountTable, MountTableError};
 use std::{
@@ -144,7 +144,7 @@ impl MountRuntime {
                 .open_context(instance.instance_id().clone())
                 .await?;
             let storage = driver.open(context).await?;
-            validate_storage_capabilities(driver.info().capabilities(), storage.as_ref())?;
+            validate_storage_declaration(driver.info(), storage.as_ref())?;
             Ok(storage)
         })
         .await

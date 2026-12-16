@@ -4,18 +4,19 @@ use ah_vfs::application::port::{
     DirectoryBindings, EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader,
     StorageFileWriter, StorageFuture,
 };
-use ah_vfs_storage::{
-    BackendFailure, CreateDirectoryRequest, Entry, EntryName, EntryType, Failure, LinkTarget,
-    ListRequest, Operation, ReadRequest, Rejection, RemoveRequest, RenameMode, RenameRequest,
-    StatRequest, StorageError, StoragePath, WriteRequest,
-    adapter::{DirectorySelection, RenameDestination},
-};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, Metadata, OpenOptions, OpenOptionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     os::windows::io::{AsRawHandle, FromRawHandle, RawHandle},
     sync::Arc,
+};
+use vfs_contract::StoragePathExt;
+use vfs_contract::{
+    BackendFailure, CreateDirectoryRequest, Entry, EntryName, Failure, LinkTarget, ListRequest,
+    Operation, ReadRequest, Rejection, RemoveRequest, RenameMode, RenameRequest, StatRequest,
+    StorageError, StorageKind, StoragePath, WriteRequest,
+    adapter::{DirectorySelection, RenameDestination},
 };
 use windows_sys::Win32::{
     Foundation::INVALID_HANDLE_VALUE,
@@ -45,7 +46,7 @@ struct Selected {
 
 impl Selected {
     fn directory(&self, root: &Dir, op: Operation) -> Result<Dir, StorageError> {
-        if self.entry.entry_type() != EntryType::Directory {
+        if !self.entry.is_directory() {
             return Err(rejected(op, Rejection::NotDirectory));
         }
         match &self.file {
@@ -159,12 +160,11 @@ impl LocalLookup {
                 let original = expected.file.ok_or_else(|| invalid(op))?;
                 let current = fs::entry(op, path.clone(), metadata)?;
                 if identity(op, file.as_raw_handle())? != identity(op, original.as_raw_handle())?
-                    || std::mem::discriminant(&current.entry_type())
-                        != std::mem::discriminant(&expected.entry.entry_type())
+                    || current.storage_kind() != expected.entry.storage_kind()
                 {
                     return Err(rejected(op, Rejection::Conflict));
                 }
-                if expected.entry.entry_type() == EntryType::Directory {
+                if expected.entry.is_directory() {
                     let shares_delete = mutable_name.as_ref().is_some_and(|mutable| {
                         mutable == &path
                             || path
@@ -300,7 +300,7 @@ impl OperationLookup for LocalLookup {
         Box::pin(async move {
             let selected = self.selected(entry)?;
             // Windows reparse data has no lossless logical-link representation here.
-            let reason = if selected.entry.entry_type() == EntryType::Symlink {
+            let reason = if selected.entry.is_symlink() {
                 Rejection::Unsupported
             } else {
                 Rejection::NotSymlink
@@ -336,7 +336,7 @@ impl OperationLookup for LocalLookup {
             let slot = self.slot(op, slot, request.path())?;
             let entry = slot.entry.as_ref().ok_or_else(|| invalid(op))?;
             request
-                .check_target(entry.entry.entry_type())
+                .check_target(entry.entry.storage_kind())
                 .map_err(|reason| rejected(op, reason))?;
             self.verify().await?;
             blocking(op, false, move || {
@@ -357,7 +357,7 @@ impl OperationLookup for LocalLookup {
             let op = Operation::Write;
             let slot = self.slot(op, slot, request.path())?;
             request
-                .check_target(slot.entry.as_ref().map(|entry| entry.entry.entry_type()))
+                .check_target(slot.entry.as_ref().map(|entry| entry.entry.storage_kind()))
                 .map_err(|reason| rejected(op, reason))?;
             let ancestors = self.checked(None).await?;
             blocking(op, false, move || {
@@ -383,7 +383,7 @@ impl OperationLookup for LocalLookup {
             let op = Operation::CreateDirectory;
             let slot = self.slot(op, slot, request.path())?;
             request
-                .check_target(slot.entry.as_ref().map(|entry| entry.entry.entry_type()))
+                .check_target(slot.entry.as_ref().map(|entry| entry.entry.storage_kind()))
                 .map_err(|reason| rejected(op, reason))?;
             let ancestors = self.checked(None).await?;
             let path = request.path().clone();
@@ -448,7 +448,7 @@ impl OperationLookup for LocalLookup {
             let slot = self.slot(op, slot, request.path())?;
             let entry = slot.entry.as_ref().ok_or_else(|| invalid(op))?;
             request
-                .check_target(entry.entry.entry_type())
+                .check_target(entry.entry.storage_kind())
                 .map_err(|reason| rejected(op, reason))?;
             let ancestors = self.checked(Some(request.path())).await?;
             blocking(op, true, move || {
@@ -487,7 +487,7 @@ impl OperationLookup for LocalLookup {
         Box::pin(async move {
             let op = Operation::List;
             let entry = self.target(op, slot, entry, request.directory())?;
-            if entry.entry.entry_type() != EntryType::Directory || request.after().is_some() {
+            if !entry.entry.is_directory() || request.after().is_some() {
                 return Err(invalid(op));
             }
             self.verify().await?;
@@ -509,7 +509,7 @@ impl OperationLookup for LocalLookup {
 fn rename(source: Slot, destination: Slot, request: RenameRequest) -> Result<Entry, StorageError> {
     let op = Operation::Rename;
     let selected = source.entry.as_ref().ok_or_else(|| invalid(op))?;
-    let kind = selected.entry.entry_type();
+    let kind = selected.entry.storage_kind();
     let same_slot = source.name == destination.name
         && identity(op, source.parent.as_raw_handle())?
             == identity(op, destination.parent.as_raw_handle())?;
@@ -518,13 +518,13 @@ fn rename(source: Slot, destination: Slot, request: RenameRequest) -> Result<Ent
         Some(target)
             if !same_slot
                 && request.mode() == RenameMode::Replace
-                && kind == EntryType::Directory
-                && target.entry.entry_type() == EntryType::Directory
+                && kind == &StorageKind::directory()
+                && target.entry.is_directory()
                 && !empty_directory(destination.selected_file(op)?)? =>
         {
             RenameDestination::NonEmptyDirectory
         }
-        Some(target) => RenameDestination::Occupied(target.entry.entry_type()),
+        Some(target) => RenameDestination::Occupied(target.entry.storage_kind()),
     };
     request
         .decide_destination(kind, observation)

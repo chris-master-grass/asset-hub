@@ -133,7 +133,9 @@ pub use storage::{
     BoundLink, EntrySlot, LookupScope, ObservedEntry, OperationLookup, Storage, StorageFileReader,
     StorageFileWriter, StorageFuture,
 };
-pub use storage::{checked_reader, checked_writer, validate_storage_capabilities};
+pub use storage::{
+    checked_reader, checked_writer, validate_storage_capabilities, validate_storage_declaration,
+};
 
 mod open_context;
 pub use open_context::OpenContext;

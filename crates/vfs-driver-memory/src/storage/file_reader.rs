@@ -1,7 +1,7 @@
 use super::{Blob, CHUNK_SIZE};
 use ah_vfs::application::port::{StorageFileReader, StorageFuture};
-use ah_vfs_storage::{BackendFailure, Failure, Operation, ReadRange, StorageError};
 use std::sync::Arc;
+use vfs_contract::{BackendFailure, Failure, Operation, ReadRange, StorageError};
 
 pub(super) struct MemoryFileReader {
     blob: Option<Arc<Blob>>,

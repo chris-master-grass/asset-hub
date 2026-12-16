@@ -2,8 +2,6 @@
 use ah_vfs::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
 use ah_vfs::application::port::*;
 use ah_vfs::domain::InstanceId;
-use ah_vfs_storage::{BackendFailure, EntryName, Failure, Operation, Rejection, StorageError};
-use ah_vfs_storage::{ContractViolation, adapter::EntryExpectation};
 use futures_util::FutureExt;
 use std::{
     collections::HashMap,
@@ -14,6 +12,8 @@ use std::{
     },
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch};
+use vfs_contract::{BackendFailure, EntryName, Failure, Operation, Rejection, StorageError};
+use vfs_contract::{ContractViolation, adapter::EntryExpectation};
 use vfs_plugin_codec as c;
 use vfs_plugin_protocol::{self as p, Operation as Op, Value};
 
@@ -483,7 +483,7 @@ impl Generation {
             let context = OpenContext::new(id(&raw)?, c::request_object(Some(config))?.into());
             let capacity = self.reserve()?;
             let storage = self.driver.open(context).await?;
-            validate_storage_capabilities(self.driver.info().capabilities(), storage.as_ref())?;
+            validate_storage_declaration(self.driver.info(), storage.as_ref())?;
             let chunk_size = u32::try_from(storage.chunk_size().get())
                 .map_err(c::protocol_violation_with_source)?;
             if chunk_size as usize > p::MAX_DATA_BYTES {
@@ -756,7 +756,7 @@ impl Session {
                 let mut lookup = lookup.lock().await;
                 lookup.check_purpose(operation)?;
                 let parent = lookup.entry(parent)?;
-                let name = EntryName::parse(&name).map_err(|source| {
+                let name = EntryName::try_from(name.as_str()).map_err(|source| {
                     LifecycleError::with_source(LifecycleFailure::InvalidRequest, source)
                 })?;
                 if lookup.entries.len() >= p::MAX_LOOKUP_ENTRIES {
@@ -788,7 +788,7 @@ impl Session {
                             &parent,
                             &name,
                             &entry,
-                            ah_vfs_storage::ReadLinkRequest::new(path),
+                            vfs_contract::ReadLinkRequest::new(path),
                         )
                         .await?
                 } else {
@@ -907,7 +907,7 @@ impl Session {
                 })?;
                 let expected = EntryExpectation::for_rename(
                     request.destination().clone(),
-                    observed.entry().entry_type(),
+                    observed.entry().storage_kind(),
                     capabilities.mutation_binding(),
                 );
                 let entry = lookup
@@ -922,7 +922,7 @@ impl Session {
             Execution::SelectDirectory(target, request) => {
                 let (slot, entry) = lookup.target(target)?;
                 request
-                    .check_target(entry.entry().entry_type())
+                    .check_target(entry.entry().storage_kind())
                     .map_err(admission)?;
                 let selection = lookup
                     .backend

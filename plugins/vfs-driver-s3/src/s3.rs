@@ -1,11 +1,11 @@
 //! Small SigV4 S3 client using only the component's HTTP import. Multipart writes
 //! bound memory to one part; conditional completion implements create-new.
 use super::*;
-use ah_vfs_storage::{Entry, EntryType, StoragePath};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
+use vfs_contract::{Entry, StorageKind, StoragePath};
 
 #[derive(Clone)]
 pub(super) struct Client {
@@ -147,7 +147,7 @@ impl Client {
         match response.status().as_u16() {
             200..=299 => Ok(response),
             404 | 409 | 412 if publishes && conditional => {
-                Err(ah_vfs_storage::StorageError::without_effects(
+                Err(vfs_contract::StorageError::without_effects(
                     if method == "DELETE" {
                         Operation::Remove
                     } else {
@@ -289,7 +289,7 @@ impl Client {
                     .all(|byte| *byte >= 0x21 && *byte != b'"' && *byte != 0x7f)
         });
         Ok(Some((
-            entry(context, name, EntryType::file(Some(size)), modified)?,
+            entry(context, name, StorageKind::file(), Some(size), modified)?,
             etag,
         )))
     }
@@ -312,7 +312,10 @@ impl Client {
         let context = &self.context;
         path(context, name)?;
         if name.is_empty() {
-            return Ok((entry(context, "", EntryType::Directory, None)?, None));
+            return Ok((
+                entry(context, "", StorageKind::directory(), None, None)?,
+                None,
+            ));
         }
         let file = self.head(name)?;
         let prefix = format!("{name}/");
@@ -320,7 +323,10 @@ impl Client {
         match (file, directory) {
             (Some(_), true) => Err(context.failure(Failure::Backend(BackendFailure::CorruptData))),
             (Some(file), false) => Ok(file),
-            (None, true) => Ok((entry(context, name, EntryType::Directory, None)?, None)),
+            (None, true) => Ok((
+                entry(context, name, StorageKind::directory(), None, None)?,
+                None,
+            )),
             (None, false) => Err(context.failure(Failure::Rejected(Rejection::NotFound))),
         }
     }
@@ -456,12 +462,13 @@ struct Listing {
 fn entry(
     context: &api::ErrorContext,
     path: &str,
-    kind: EntryType,
+    kind: StorageKind,
+    size: Option<u64>,
     modified: Option<std::time::SystemTime>,
 ) -> Result<Entry> {
-    let path = StoragePath::parse(path)
+    let path = StoragePath::try_from(path)
         .map_err(|_| context.failure(Failure::Backend(BackendFailure::UnrepresentableName)))?;
-    Entry::new(path, kind, modified)
+    Entry::new(path, kind, size, modified)
         .map_err(|_| context.failure(Failure::Backend(BackendFailure::CorruptData)))
 }
 

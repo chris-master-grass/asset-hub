@@ -78,8 +78,7 @@
 //! spelling the backend would rewrite on creation. A native component or key
 //! that exceeds the backend's length limit fails as [`Rejection::NameTooLong`],
 //! measured in native units. Check the logical address bound before native
-//! length limits. A 256-byte component can fit the logical address and still
-//! fail on a backend with a 255-byte component limit. Joining individually
+//! length limits. A backend can impose a smaller limit than 255 bytes. Joining individually
 //! valid components into an address beyond [`MAX_PATH_BYTES`] fails as
 //! [`Rejection::PathTooLong`]. A separate backend-wide address restriction
 //! that cannot be satisfied by component-wise addressing is [`Rejection::Unsupported`].
@@ -102,7 +101,7 @@
 //! exact match, is a contract violation. Classify by the affected response
 //! as [`ContractViolation::InvalidEntry`], [`ContractViolation::InvalidPage`]
 //! or [`ContractViolation::InvalidAttributes`]. These cases differ from
-//! decoding an authoritative native name via [`EntryName::from_backend_bytes`]
+//! decoding an authoritative native name via [`decode_entry_name`]
 //! or [`XattrName::from_backend_bytes`]. Logical value and page validation
 //! cannot prove native spelling, atomicity or agreement with direct lookup.
 //!
@@ -168,7 +167,7 @@
 //! the consumed offset and any identity or version needed to resume it.
 //!
 //! ```
-//! use ah_vfs_storage::{
+//! use vfs_contract::{
 //!     BackendFailure, Failure, MutationOutcome, Operation, StorageError,
 //! };
 //! let error = StorageError::after_dispatch(
@@ -194,7 +193,7 @@
 //! publication guarantee required by a particular write request.
 //!
 //! ```
-//! use ah_vfs_storage::{
+//! use vfs_contract::{
 //!     Capabilities, Operation, Publication, Rejection, StoragePath, WriteMode,
 //!     WriteRequest, WriteSupport,
 //! };
@@ -205,7 +204,7 @@
 //!     });
 //! assert!(capabilities.supports(Operation::Write));
 //!
-//! let path = StoragePath::parse("documents/report.txt")?;
+//! let path = StoragePath::try_from("documents/report.txt")?;
 //! let staged = WriteRequest::new(path.clone(), WriteMode::CreateNew, Publication::Staged)?;
 //! capabilities.require_write(&staged)?;
 //!
@@ -216,14 +215,14 @@
 //!
 //! ```compile_fail
 //! #![deny(unused_must_use)]
-//! use ah_vfs_storage::Capabilities;
+//! use vfs_contract::Capabilities;
 //! let capabilities = Capabilities::default();
 //! capabilities.with_list(true);
 //! ```
 //!
 //! # Validated values
 //! ```
-//! use ah_vfs_storage::{PageSize, ReadRange};
+//! use vfs_contract::{PageSize, ReadRange};
 //! let range = ReadRange::new(u64::MAX, Some(1));
 //! assert!(range.is_err());
 //! assert_eq!(PageSize::new(20)?.get(), 20);
@@ -262,14 +261,14 @@
 //! either final or followed by more data.
 //!
 //! ```
-//! use ah_vfs_storage::adapter::{DirectoryIdentity, DirectorySelection};
-//! use ah_vfs_storage::{DirectoryPage, Entry, EntryType, ListRequest, PageSize, StoragePath};
-//! let query = ListRequest::new(StoragePath::parse("actual")?, PageSize::DEFAULT);
+//! use vfs_contract::adapter::{DirectoryIdentity, DirectorySelection};
+//! use vfs_contract::{DirectoryPage, Entry, StorageKind, ListRequest, PageSize, StoragePath};
+//! let query = ListRequest::new(StoragePath::try_from("actual")?, PageSize::DEFAULT);
 //! // The executor independently obtained the directory identity.
 //! let identity = DirectoryIdentity::from_bytes([1; 16]);
-//! let selected = DirectorySelection::from_lookup(StoragePath::parse("actual")?, identity);
+//! let selected = DirectorySelection::from_lookup(StoragePath::try_from("actual")?, identity);
 //! let bound = query.into_bound(selected)?;
-//! let entry = Entry::new(StoragePath::parse("actual/a")?, EntryType::Directory, None)?;
+//! let entry = Entry::new(StoragePath::try_from("actual/a")?, StorageKind::directory(), None, None)?;
 //! let page = DirectoryPage::new(&bound, vec![entry], true)?;
 //! let (reported, entries, next) = page.into_parts();
 //! let decoded = DirectoryPage::from_parts(
@@ -286,7 +285,7 @@
 //!
 //! Omitting the producer's completion decision is a compile error.
 //! ```compile_fail
-//! use ah_vfs_storage::{adapter::BoundListRequest, DirectoryPage};
+//! use vfs_contract::{adapter::BoundListRequest, DirectoryPage};
 //! fn finish(bound: &BoundListRequest) {
 //!     DirectoryPage::new(bound, vec![]);
 //! }
@@ -294,7 +293,7 @@
 //!
 //! Omitting the decoder's end marker is a compile error, even for an empty page.
 //! ```compile_fail
-//! use ah_vfs_storage::{adapter::BoundListRequest, DirectoryPage};
+//! use vfs_contract::{adapter::BoundListRequest, DirectoryPage};
 //! fn finish(bound: &BoundListRequest) {
 //!     DirectoryPage::from_parts(bound, bound.selection().address(), bound.selection().identity(), vec![]);
 //! }
@@ -302,7 +301,7 @@
 //!
 //! A response needs a binding independently obtained for the request.
 //! ```compile_fail
-//! use ah_vfs_storage::{adapter::DirectoryIdentity, DirectoryPage, ListRequest, StoragePath};
+//! use vfs_contract::{adapter::DirectoryIdentity, DirectoryPage, ListRequest, StoragePath};
 //! fn decode(request: &ListRequest, reported: &StoragePath, identity: DirectoryIdentity) {
 //!     DirectoryPage::from_parts(request, reported, identity, vec![], None);
 //! }
@@ -320,7 +319,7 @@
 //! Operation modes, their fixed support sets and mutation outcomes are closed.
 //! An added case changes what an executor must handle and breaks exhaustive matches.
 //!
-//! `Operation`, failure and validation categories, `EntryType`,
+//! `Operation`, failure and validation categories,
 //! `DirectorySupport`, `AttributeAction`, `AttributeResult` and
 //! `AttributeExpectation` are open. Callers matching those enums provide
 //! a fallback. Construct extensible payloads through named functions and
@@ -331,28 +330,23 @@
 //! semantics of an existing case remains a breaking change.
 //!
 //! ```compile_fail
-//! use ah_vfs_storage::EntryType;
-//! let file = EntryType::File { size: None };
-//! ```
-//!
-//! ```compile_fail
-//! use ah_vfs_storage::DirectorySupport;
+//! use vfs_contract::DirectorySupport;
 //! let directories = DirectorySupport::Hierarchical { create: false, persistent_empty: false };
 //! ```
 //!
 //! ```compile_fail
-//! use ah_vfs_storage::DirectorySupport;
+//! use vfs_contract::DirectorySupport;
 //! let directories = DirectorySupport::Prefix { create: false, persistent_empty: false };
 //! ```
 //!
 //! ```compile_fail
-//! use ah_vfs_storage::AttributeAction;
+//! use vfs_contract::AttributeAction;
 //! use std::num::NonZeroUsize;
 //! let action = AttributeAction::ListXattrs { max_bytes: NonZeroUsize::MIN };
 //! ```
 //!
 //! ```compile_fail
-//! use ah_vfs_storage::{AttributeAction, XattrName};
+//! use vfs_contract::{AttributeAction, XattrName};
 //! use std::num::NonZeroUsize;
 //! fn get(name: XattrName) -> AttributeAction {
 //!     AttributeAction::GetXattr { name, max_bytes: NonZeroUsize::MIN }
@@ -360,7 +354,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use ah_vfs_storage::{AttributeAction, XattrName, XattrWriteMode};
+//! use vfs_contract::{AttributeAction, XattrName, XattrWriteMode};
 //! fn set(name: XattrName, value: Vec<u8>) -> AttributeAction {
 //!     AttributeAction::SetXattr { name, value, mode: XattrWriteMode::Upsert }
 //! }
@@ -368,22 +362,15 @@
 //!
 //! Known extensible payloads require `..` in external patterns.
 //! ```compile_fail
-//! use ah_vfs_storage::AttributeAction;
+//! use vfs_contract::AttributeAction;
 //! fn count(action: AttributeAction) -> Option<usize> {
 //!     match action { AttributeAction::ListXattrs { max_bytes } => Some(max_bytes.get()), _ => None }
 //! }
 //! ```
 //!
-//! ```compile_fail
-//! use ah_vfs_storage::EntryType;
-//! fn size(kind: EntryType) -> Option<u64> {
-//!     match kind { EntryType::File { size } => size, _ => None }
-//! }
-//! ```
-//!
 //! An open enum still requires a fallback after matching all known cases.
 //! ```compile_fail
-//! use ah_vfs_storage::AttributeAction;
+//! use vfs_contract::AttributeAction;
 //! fn check(action: AttributeAction) {
 //!     match action {
 //!         AttributeAction::GetPermissions | AttributeAction::SetPermissions(_)
@@ -395,7 +382,7 @@
 //!
 //! Attribute responses can gain new result types.
 //! ```compile_fail
-//! use ah_vfs_storage::AttributeResult;
+//! use vfs_contract::AttributeResult;
 //! fn check(result: AttributeResult) {
 //!     match result {
 //!         AttributeResult::Permissions(_) | AttributeResult::Names(_)
@@ -406,21 +393,15 @@
 //!
 //! A write request requires an explicit publication guarantee.
 //! ```compile_fail
-//! use ah_vfs_storage::{StoragePath, WriteMode, WriteRequest};
+//! use vfs_contract::{StoragePath, WriteMode, WriteRequest};
 //! fn write(path: StoragePath) {
 //!     WriteRequest::new(path, WriteMode::CreateNew);
 //! }
 //! ```
 //!
-//! A directory cannot carry a file length.
-//! ```compile_fail
-//! use ah_vfs_storage::EntryType;
-//! let directory = EntryType::Directory { size: Some(10) };
-//! ```
-//!
 //! Write requests reject the root address.
 //! ```
-//! use ah_vfs_storage::{Publication, RequestPathError, StoragePath, WriteMode, WriteRequest};
+//! use vfs_contract::{Publication, RequestPathError, StoragePath, WriteMode, WriteRequest};
 //! assert_eq!(
 //!     WriteRequest::new(StoragePath::root(), WriteMode::CreateNew, Publication::Atomic),
 //!     Err(RequestPathError::RootNotAllowed),
@@ -429,25 +410,25 @@
 //!
 //! Private fields prevent bypassing validation.
 //! ```compile_fail
-//! use ah_vfs_storage::ReadRange;
+//! use vfs_contract::ReadRange;
 //! let range = ReadRange { offset: u64::MAX, length: Some(1) };
 //! ```
 //!
 //! Fallible constructors return a result that must be handled.
 //! ```compile_fail
-//! use ah_vfs_storage::ReadRange;
+//! use vfs_contract::ReadRange;
 //! ReadRange::new(0, None).offset();
 //! ```
 //!
 //! A value error has no implicit operational classification.
 //! ```compile_fail
-//! use ah_vfs_storage::{PathError, StorageError};
-//! let error: StorageError = PathError::Absolute.into();
+//! use vfs_contract::{StoragePathError, StorageError};
+//! let error: StorageError = StoragePathError::AbsolutePath.into();
 //! ```
 //!
 //! An operational error computes its outcome from the chosen constructor.
 //! ```compile_fail
-//! use ah_vfs_storage::{Failure, MutationOutcome, Operation, Rejection, StorageError};
+//! use vfs_contract::{Failure, MutationOutcome, Operation, Rejection, StorageError};
 //! let error = StorageError::after_dispatch(Operation::Write, Failure::Rejected(Rejection::Conflict), None);
 //! let changed = StorageError { outcome: MutationOutcome::Unchanged, ..error };
 //! ```
@@ -474,7 +455,7 @@ pub mod adapter {
     };
 }
 
-pub use address::{EntryName, MAX_PATH_BYTES, NameError, PathError, StoragePath};
+pub use address::{StoragePathExt, decode_entry_name};
 pub use attributes::{
     AttributeAction, AttributeRequest, AttributeResult, Permissions, PermissionsError, XattrList,
     XattrListError, XattrName, XattrNameError, XattrWriteMode,
@@ -487,7 +468,7 @@ pub use directory::{
     DirectoryCursor, DirectoryPage, DirectoryPageError, ListBindingError, ListRequest, PageSize,
     PageSizeError,
 };
-pub use entry::{Entry, EntryError, EntryType};
+pub use entry::{Entry, EntryError};
 pub use error::StorageError;
 pub use failure::{BackendFailure, ContractViolation, Failure, MutationOutcome, Rejection};
 pub use link_target::LinkTarget;
@@ -495,4 +476,9 @@ pub use request::{
     CreateDirectoryRequest, Operation, Publication, RangeError, ReadLinkRequest, ReadRange,
     ReadRequest, RemoveKind, RemoveRequest, RenameMode, RenameRequest, RequestPathError,
     StatRequest, WriteMode, WriteRequest,
+};
+pub use vfs_storage::{
+    EntryName, EntryNameError, MAX_ENTRY_NAME_BYTES, MAX_PATH_BYTES, MAX_STORAGE_KIND_BYTES,
+    StorageKind, StorageKindError, StorageKindRegistry, StorageKindRegistryError, StoragePath,
+    StoragePathError,
 };

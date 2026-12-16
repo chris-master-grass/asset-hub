@@ -1,15 +1,20 @@
-use ah_vfs_storage::adapter::{DirectoryIdentity, DirectorySelection};
-use ah_vfs_storage::*;
 use std::error::Error;
+use vfs_contract::adapter::{DirectoryIdentity, DirectorySelection};
+use vfs_contract::*;
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn defaults_produce_valid_minimal_values() -> Result {
-    let read = ReadRequest::new(StoragePath::parse("file")?, ReadRange::FULL);
+    let read = ReadRequest::new(StoragePath::try_from("file")?, ReadRange::FULL);
     assert_eq!(read.range(), ReadRange::FULL);
     assert_eq!(ReadRange::new(0, None)?, ReadRange::FULL);
-    let entry = Entry::new(StoragePath::parse("file")?, EntryType::file(None), None)?;
-    assert_eq!(entry.entry_type(), EntryType::file(None));
+    let entry = Entry::new(
+        StoragePath::try_from("file")?,
+        StorageKind::file(),
+        None,
+        None,
+    )?;
+    assert_eq!(entry.storage_kind(), &StorageKind::file());
     assert!(entry.modified().is_none());
     let query = ListRequest::new(StoragePath::root(), PageSize::DEFAULT);
     assert_eq!(query.size(), PageSize::DEFAULT);
@@ -40,7 +45,8 @@ fn defaults_produce_valid_minimal_values() -> Result {
 fn optional_members_accept_boundary_options_without_weakening_validation() -> Result {
     let entry = Entry::new(
         StoragePath::root(),
-        EntryType::Directory,
+        StorageKind::directory(),
+        None,
         Some(std::time::UNIX_EPOCH),
     )?;
     assert_eq!(entry.modified(), Some(std::time::UNIX_EPOCH));
@@ -84,11 +90,11 @@ fn generic_helpers_compose_public_constructors() -> Result {
     fn from_address<T>(
         input: &str,
         construct: impl FnOnce(StoragePath) -> T,
-    ) -> std::result::Result<T, PathError> {
-        StoragePath::parse(input).map(construct)
+    ) -> std::result::Result<T, StoragePathError> {
+        StoragePath::try_from(input).map(construct)
     }
 
-    let link = ReadLinkRequest::new(StoragePath::parse("work/link")?);
+    let link = ReadLinkRequest::new(StoragePath::try_from("work/link")?);
     assert_eq!(link.path().to_string(), "work/link");
     let remove = from_address("work/file", |path| {
         RemoveRequest::new(path, RemoveKind::NonDirectory)
@@ -116,7 +122,7 @@ fn external_attribute_callers_construct_and_borrow_payloads() -> Result {
 
     let max = NonZeroUsize::MIN;
     let name = XattrName::parse("user.label")?;
-    let path = StoragePath::parse("file")?;
+    let path = StoragePath::try_from("file")?;
     let list = AttributeRequest::new(path.clone(), AttributeAction::list_xattrs(max));
     assert!(
         matches!(list.action(), AttributeAction::ListXattrs { max_bytes, .. } if *max_bytes == max)
@@ -166,7 +172,7 @@ fn external_attribute_adapter_moves_the_path_and_original_buffer() -> Result {
         future
     }
 
-    let path = StoragePath::parse("目录/file")?;
+    let path = StoragePath::try_from("目录/file")?;
     let original_components = path.as_str().as_ptr();
     let value = vec![0, 255];
     let original_buffer = value.as_ptr();

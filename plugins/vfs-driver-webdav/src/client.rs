@@ -1,11 +1,12 @@
 //! WebDAV/HTTP behavior kept inside the plugin, with no host-specific branches.
 //! See RFC 4918 sections 9.1, 9.3, 9.6 and 9.9, and RFC 9110 conditional requests.
 use super::*;
-use ah_vfs_storage::{Entry, EntryType, MutationOutcome, StoragePath};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use percent_encoding::percent_decode_str;
 use time::{OffsetDateTime, format_description::well_known::Rfc2822};
 use url::Url;
+use vfs_contract::StoragePathExt;
+use vfs_contract::{Entry, MutationOutcome, StorageKind, StoragePath};
 
 const PROPERTIES: &[u8] = br#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/><d:resource-id/></d:prop></d:propfind>"#;
 
@@ -24,7 +25,7 @@ pub(super) struct Metadata {
 }
 impl PartialEq for Metadata {
     fn eq(&self, other: &Self) -> bool {
-        if self.entry.entry_type() == EntryType::Directory {
+        if self.entry.is_directory() {
             return match (&self.resource_id, &other.resource_id) {
                 (Some(left), Some(right)) => left == right,
                 _ => self.entry == other.entry && self.etag == other.etag,
@@ -345,10 +346,17 @@ impl Client {
             let collection = properties
                 .collection
                 .ok_or_else(|| context.failure(Failure::Backend(BackendFailure::CorruptData)))?;
-            let kind = if properties.other_type {
-                EntryType::Other
+            let (kind, size) = if properties.other_type {
+                (
+                    "webdav:resource".parse().map_err(|_| {
+                        context.failure(Failure::Contract(
+                            vfs_contract::ContractViolation::InvalidDeclaration,
+                        ))
+                    })?,
+                    None,
+                )
             } else if collection {
-                EntryType::Directory
+                (StorageKind::directory(), None)
             } else {
                 let size = properties
                     .length
@@ -358,13 +366,14 @@ impl Client {
                         })
                     })
                     .transpose()?;
-                EntryType::file(size)
+                (StorageKind::file(), size)
             };
             metadata.push(Metadata {
                 entry: entry(
                     context,
                     &path,
                     kind,
+                    size,
                     modified(context, properties.modified.as_deref())?,
                 )?,
                 etag: properties.etag.map(|value| value.trim().to_owned()),
@@ -386,7 +395,7 @@ impl Client {
     }
     pub fn check_root(&self) -> Result<()> {
         let context = &self.context;
-        if self.stat("")?.entry.entry_type() != EntryType::Directory {
+        if !self.stat("")?.entry.is_directory() {
             return Err(context.failure(Failure::Rejected(Rejection::NotDirectory)));
         }
         Ok(())
@@ -395,8 +404,8 @@ impl Client {
         &self,
         metadata: &Metadata,
         generation: &[u8; 16],
-    ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
-        if metadata.entry.entry_type() != EntryType::Directory {
+    ) -> Result<vfs_contract::adapter::DirectorySelection> {
+        if !metadata.entry.is_directory() {
             return Err(self
                 .context
                 .failure(Failure::Rejected(Rejection::NotDirectory)));
@@ -406,7 +415,7 @@ impl Client {
                 self.context
                     .failure(Failure::Rejected(Rejection::Unsupported))
             })?;
-        Ok(ah_vfs_storage::adapter::DirectorySelection::from_lookup(
+        Ok(vfs_contract::adapter::DirectorySelection::from_lookup(
             metadata.entry.path().clone(),
             identity,
         ))
@@ -414,9 +423,9 @@ impl Client {
 
     pub fn resume_directory(
         &self,
-        cursor: &ah_vfs_storage::DirectoryCursor,
+        cursor: &vfs_contract::DirectoryCursor,
         generation: &[u8; 16],
-    ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
+    ) -> Result<vfs_contract::adapter::DirectorySelection> {
         let stale = || {
             self.context
                 .failure(Failure::Backend(BackendFailure::Stale))
@@ -425,7 +434,7 @@ impl Client {
         let metadata = self
             .stat(selection.address().as_str())
             .map_err(|error| self.list_replaced(error, true))?;
-        if metadata.entry.entry_type() != EntryType::Directory
+        if !metadata.entry.is_directory()
             || directory_identity(generation, metadata.resource_id.as_deref())
                 != Some(selection.identity())
         {
@@ -449,9 +458,9 @@ impl Client {
 
     pub fn list_page(
         &self,
-        bound: &ah_vfs_storage::adapter::BoundListRequest,
+        bound: &vfs_contract::adapter::BoundListRequest,
         generation: &[u8; 16],
-    ) -> Result<ah_vfs_storage::DirectoryPage> {
+    ) -> Result<vfs_contract::DirectoryPage> {
         let context = &self.context;
         let invalid = || context.failure(Failure::Contract(ContractViolation::InvalidPage));
         let resuming = bound.after().is_some();
@@ -468,7 +477,7 @@ impl Client {
                 if parent {
                     return Err(invalid());
                 }
-                if metadata.entry.entry_type() != EntryType::Directory
+                if !metadata.entry.is_directory()
                     || directory_identity(generation, metadata.resource_id.as_deref())
                         != Some(selection.identity())
                 {
@@ -496,7 +505,7 @@ impl Client {
         }
         let more = children.len() > bound.size().get();
         let entries = children.into_values().take(bound.size().get()).collect();
-        ah_vfs_storage::DirectoryPage::new(bound, entries, more).map_err(|_| invalid())
+        vfs_contract::DirectoryPage::new(bound, entries, more).map_err(|_| invalid())
     }
 
     pub fn write_condition(
@@ -544,7 +553,7 @@ impl Client {
             bytes,
         )?;
         if matches!(reply.status().as_u16(), 409 | 412) {
-            return Err(ah_vfs_storage::StorageError::without_effects(
+            return Err(vfs_contract::StorageError::without_effects(
                 Operation::Write,
                 Failure::Rejected(Rejection::Conflict),
                 None,
@@ -559,7 +568,8 @@ impl Client {
         entry(
             context,
             relative,
-            EntryType::file(Some(size as u64)),
+            StorageKind::file(),
+            Some(size as u64),
             modified(context, header(&reply, "last-modified"))?,
         )
     }
@@ -697,19 +707,20 @@ impl Client {
 fn entry(
     context: &api::ErrorContext,
     path: &str,
-    kind: EntryType,
+    kind: StorageKind,
+    size: Option<u64>,
     modified: Option<std::time::SystemTime>,
 ) -> Result<Entry> {
-    let path = StoragePath::parse(path)
+    let path = StoragePath::try_from(path)
         .map_err(|_| context.failure(Failure::Backend(BackendFailure::UnrepresentableName)))?;
-    Entry::new(path, kind, modified)
+    Entry::new(path, kind, size, modified)
         .map_err(|_| context.failure(Failure::Backend(BackendFailure::CorruptData)))
 }
 
 fn directory_identity(
     generation: &[u8; 16],
     resource_id: Option<&str>,
-) -> Option<ah_vfs_storage::adapter::DirectoryIdentity> {
+) -> Option<vfs_contract::adapter::DirectoryIdentity> {
     use sha2::{Digest, Sha256};
     let resource_id = resource_id?;
     if resource_id.len() > 4096 || Url::parse(resource_id).is_err() {
@@ -719,7 +730,7 @@ fn directory_identity(
     hash.update(generation);
     hash.update(resource_id.as_bytes());
     let hash = hash.finalize();
-    Some(ah_vfs_storage::adapter::DirectoryIdentity::from_bytes(
+    Some(vfs_contract::adapter::DirectoryIdentity::from_bytes(
         hash[..16].try_into().ok()?,
     ))
 }

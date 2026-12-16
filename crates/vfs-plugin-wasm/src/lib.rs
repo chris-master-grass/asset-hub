@@ -1,5 +1,5 @@
 //! Protobuf-over-WIT adapter with WASIp2 services and explicit per-plugin authority.
-use ah_vfs_storage::{BackendFailure, ContractViolation, Failure, Rejection};
+use vfs_contract::{BackendFailure, ContractViolation, Failure, Rejection};
 mod dns;
 mod grants;
 mod http;

@@ -1,5 +1,6 @@
 //! Driver-independent entry access, namespace overlays and mount-boundary protection.
 
+use crate::application::classification::Classification;
 use crate::application::dto::{
     CreateDirRequest, DirPage, DirQuery, EntryOrigin, EntryView, MoveEntryRequest, ReadFileRequest,
     RemoveEntryRequest, VfsDirectoryCursor, WriteFileRequest,
@@ -17,10 +18,11 @@ use crate::resolve::operand::{
 };
 use crate::resolve::path::RootedPath;
 use crate::resolve::policy::SymlinkAction;
-use ah_vfs_storage::{AttributeAction, AttributeResult, EntryType, StoragePath};
-use ah_vfs_storage::{BackendFailure, DirectoryCursor};
-use ah_vfs_storage::{Capabilities, LinkTarget};
-use ah_vfs_storage::{ContractViolation, Failure, Operation, Rejection, StorageError};
+use vfs_contract::{AttributeAction, AttributeResult, StoragePath};
+use vfs_contract::{BackendFailure, DirectoryCursor};
+use vfs_contract::{Capabilities, LinkTarget};
+use vfs_contract::{ContractViolation, Failure, Operation, Rejection, StorageError};
+use vfs_entry::{EntryType, EntryTypeRegistry, EntryTypeRegistryBuilder, EntryTypeRegistryError};
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -29,6 +31,7 @@ use std::{collections::BTreeMap, sync::Arc};
 /// their original backend even if a mount changes later.
 pub struct EntryService {
     runtime: Arc<MountRuntime>,
+    types: Arc<Classification>,
 }
 
 enum NamespaceEntry<'a> {
@@ -39,7 +42,43 @@ enum NamespaceEntry<'a> {
 
 impl EntryService {
     pub fn new(runtime: Arc<MountRuntime>) -> Self {
-        Self { runtime }
+        // With no child declarations the validated roots cannot conflict.
+        #[allow(clippy::expect_used)]
+        let registry = EntryTypeRegistry::builder()
+            .build(runtime.drivers.storage_kinds())
+            .expect("valid driver roots");
+        Self {
+            runtime,
+            types: Arc::new(Classification {
+                registry,
+                classify: Box::new(|_, _| None),
+            }),
+        }
+    }
+
+    /// Install a hierarchy over the registered drivers and a host classification policy.
+    /// Returning None keeps the physical root. A type outside that tree is rejected.
+    /// Classify metadata only, without I/O. Virtual overlay directories stay directories.
+    /// A classification error after a mutation does not undo the completed operation.
+    pub fn with_entry_types(
+        mut self,
+        types: EntryTypeRegistryBuilder,
+        classify: impl Fn(&VirtualPath, &vfs_contract::Entry) -> Option<EntryType>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Self, EntryTypeRegistryError> {
+        let registry = types.build(self.runtime.drivers.storage_kinds())?;
+        self.types = Arc::new(Classification {
+            registry,
+            classify: Box::new(classify),
+        });
+        Ok(self)
+    }
+
+    /// Query the same immutable type hierarchy used for returned views.
+    pub fn entry_types(&self) -> &EntryTypeRegistry {
+        &self.types.registry
     }
 
     async fn open(
@@ -128,13 +167,17 @@ impl EntryService {
                 LookupContext::default(),
             )
             .await?;
-        let mut view = EntryView::from_storage(path.clone(), entry);
         if let NamespaceEntry::MountPoint(mount) = namespace {
-            view.origin = EntryOrigin::MountPoint {
-                enabled: mount.enabled(),
-            };
+            let mut view = EntryView::dir(
+                path.clone(),
+                EntryOrigin::MountPoint {
+                    enabled: mount.enabled(),
+                },
+            );
+            view.modified = entry.modified();
+            return Ok(view);
         }
-        Ok(view)
+        self.types.view(path.clone(), &entry, Operation::Stat)
     }
 
     /// Read a symbolic link in the resolved instance. The stored bytes are returned
@@ -215,10 +258,7 @@ impl EntryService {
                     {
                         // Merge a synthetic directory only with its own backend
                         // address. An intermediate link can resolve elsewhere.
-                        Ok(entry)
-                            if entry.entry_type() == EntryType::Directory
-                                && entry.path() == &relative =>
-                        {
+                        Ok(entry) if entry.is_directory() && entry.path() == &relative => {
                             let selection = storage.select_directory(&request, context).await?;
                             // The resolver already checked the backend's selection against its
                             // own observation. This compares two independent observations.
@@ -293,14 +333,7 @@ impl EntryService {
                         Some(Box::new(cause)),
                     )
                 })?;
-                let page = storage.list_page(&bound).await?;
-                page.validate_against(&bound).map_err(|cause| {
-                    StorageError::without_effects(
-                        Operation::List,
-                        Failure::Contract(ContractViolation::InvalidPage),
-                        Some(Box::new(cause)),
-                    )
-                })?;
+                let page = crate::resolve::checked_page(storage.as_ref(), &bound).await?;
                 for (index, entry) in page.entries().iter().enumerate() {
                     let checkpoint = page
                         .checkpoint(index)
@@ -324,7 +357,7 @@ impl EntryService {
                         candidates.insert(
                             name.to_owned(),
                             (
-                                EntryView::from_storage(virtual_path, entry.clone()),
+                                self.types.view(virtual_path, entry, Operation::List)?,
                                 Some(checkpoint),
                             ),
                         );
@@ -411,6 +444,7 @@ impl EntryService {
             .write_file(operation, LookupContext::default())
             .await?;
         Ok(FileWriteHandle::new(
+            self.types.clone(),
             writer,
             storage.chunk_size(),
             request.path,
@@ -428,7 +462,8 @@ impl EntryService {
         let entry = storage
             .create_dir(operation, LookupContext::default())
             .await?;
-        Ok(EntryView::from_storage(request.path, entry))
+        self.types
+            .view(request.path, &entry, Operation::CreateDirectory)
     }
 
     /// Remove one backend entry while preserving VFS mount boundaries.
@@ -462,7 +497,8 @@ impl EntryService {
         let rename = RenameOperand::new(source, destination, request.mode)
             .map_err(|_| protected_root(Operation::Rename))?;
         let entry = storage.move_entry(rename, LookupContext::default()).await?;
-        Ok(EntryView::from_storage(request.destination, entry))
+        self.types
+            .view(request.destination, &entry, Operation::Rename)
     }
 
     /// Execute an attribute action on an absolute VFS operand.

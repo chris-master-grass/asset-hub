@@ -4,7 +4,7 @@ use ah_vfs::resolve::LookupContext;
 use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::path::{PathExpr, RootedPath};
 use ah_vfs::resolve::policy::IntermediateSymlinks;
-use ah_vfs_storage::{Failure, Rejection};
+use vfs_contract::{Failure, Rejection};
 mod common;
 
 #[cfg(unix)]
@@ -17,11 +17,11 @@ use ah_vfs::application::service::{EntryService, MountService};
 use ah_vfs::domain::namespace::VirtualPath;
 use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
 use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
-use ah_vfs_storage::{
+use vfs_contract::{
     AttributeAction as A, AttributeResult as R, BackendFailure, MutationOutcome, Permissions,
     StoragePath, XattrName, XattrWriteMode,
 };
-use ah_vfs_storage::{ReadRange, ReadSupport, RenameMode};
+use vfs_contract::{ReadRange, ReadSupport, RenameMode};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::num::NonZeroUsize;
@@ -98,7 +98,7 @@ async fn synthetic_directory_merges_only_its_exact_backend_address() -> TestResu
 }
 
 fn path(name: &str) -> Result<StoragePath, Box<dyn Error>> {
-    Ok(StoragePath::parse(name)?)
+    Ok(StoragePath::try_from(name)?)
 }
 #[cfg(unix)]
 async fn services(f: &Fixture) -> Result<(EntryService, MountService), Box<dyn Error>> {
@@ -132,8 +132,8 @@ async fn instance_support_matches_driver_and_atomic_publication_is_honored() -> 
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("new")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Atomic,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Atomic,
             ),
             Default::default(),
         )
@@ -188,8 +188,8 @@ async fn io_and_opening_errors_keep_categories_and_original_sources() -> TestRes
                 Default::default()
             )
             .await?
-            .entry_type(),
-        ah_vfs_storage::EntryType::file(Some(8))
+            .size(),
+        Some(8)
     );
     Ok(())
 }
@@ -375,8 +375,8 @@ async fn xattrs_support_binary_empty_and_bounded_values_with_atomic_existence_po
 
 #[tokio::test]
 async fn attribute_execution_rejects_a_replaced_slot_before_changing_permissions() -> TestResult {
-    use ah_vfs_storage::{AttributeRequest, EntryName, Operation};
     use std::os::unix::fs::PermissionsExt;
+    use vfs_contract::{AttributeRequest, EntryName, Operation};
 
     let f = fixture().await?;
     let file = f.root.join("file");
@@ -385,7 +385,7 @@ async fn attribute_execution_rejects_a_replaced_slot_before_changing_permissions
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
     let mut lookup = f.storage.begin_lookup(Operation::SetPermissions).await?;
     let parent = lookup.root().await?;
-    let name = EntryName::parse("file")?;
+    let name = EntryName::try_from("file")?;
     let observed = lookup.observe(&parent, &name).await?;
     std::fs::rename(&file, &moved)?;
     std::fs::write(&file, b"after")?;
@@ -518,8 +518,8 @@ async fn instance_lookup_does_not_route_again_through_child_mounts() -> TestResu
     let via_mount = entries
         .stat_entry(&VirtualPath::parse("/mounted/file")?)
         .await?;
-    assert_eq!(via_alias.kind, ah_vfs_storage::EntryType::file(Some(25)));
-    assert_eq!(via_mount.kind, ah_vfs_storage::EntryType::file(Some(7)));
+    assert_eq!(via_alias.size(), Some(25));
+    assert_eq!(via_mount.size(), Some(7));
     let mut reader = entries
         .read_file(ReadFileRequest {
             path: VirtualPath::parse("/alias/file")?,
@@ -535,5 +535,48 @@ async fn instance_lookup_does_not_route_again_through_child_mounts() -> TestResu
         entries.read_link(&VirtualPath::parse("/mounted")?).await,
         Err(EntryError::Storage(error)) if error.failure() == Failure::Rejected(Rejection::NotSymlink)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn socket_subtype_keeps_its_driver_root_and_rejects_file_reads() -> TestResult {
+    use vfs_entry::{EntryType, EntryTypeRegistry};
+    let f = fixture().await?;
+    let _socket = std::os::unix::net::UnixListener::bind(f.root.join("control"))?;
+    let (entries, _mounts) = services(&f).await?;
+    let root = EntryType::try_from("linux:socket")?;
+    let child = EntryType::try_from("app:control")?;
+    let mut types = EntryTypeRegistry::builder();
+    types.register(child.clone(), root.clone());
+    let selected = child.clone();
+    let entries = entries.with_entry_types(types, move |path, _| {
+        (path.as_str() == "/control").then(|| selected.clone())
+    })?;
+    let path = VirtualPath::parse("/control")?;
+    let view = entries.stat_entry(&path).await?;
+    assert_eq!(view.entry_type(), &child);
+    assert_eq!(view.storage_kind().as_str(), "linux:socket");
+    assert_eq!(view.size(), None);
+    assert!(entries.entry_types().is_a(view.entry_type(), &root)?);
+    assert!(
+        !entries
+            .entry_types()
+            .is_a(view.entry_type(), &EntryType::file())?
+    );
+    let error = entries
+        .read_file(ReadFileRequest {
+            path,
+            range: ReadRange::FULL,
+        })
+        .await
+        .err()
+        .ok_or("socket admitted as a regular file")?;
+    assert_eq!(
+        error
+            .storage_error()
+            .ok_or("missing storage error")?
+            .failure(),
+        Failure::Rejected(Rejection::NotRegularFile)
+    );
     Ok(())
 }

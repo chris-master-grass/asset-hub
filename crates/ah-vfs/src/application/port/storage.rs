@@ -1,15 +1,13 @@
 //! Storage entry operations and file byte streams, independent of plugin transport.
 
-use ah_vfs_storage::{
+use vfs_contract::{
     AttributeRequest, AttributeResult, Capabilities, CreateDirectoryRequest, DirectoryCursor,
     DirectoryPage, ListRequest, ReadRange, ReadRequest, RemoveRequest, RenameRequest, StatRequest,
     WriteRequest,
     adapter::{BoundListRequest, DirectorySelection, EntryExpectation, ReadProgress},
 };
-use ah_vfs_storage::{
-    BackendFailure, Entry, EntryName, EntryType, LinkTarget, ReadLinkRequest, StoragePath,
-};
-use ah_vfs_storage::{Failure, Operation, Rejection, StorageError};
+use vfs_contract::{BackendFailure, Entry, EntryName, LinkTarget, ReadLinkRequest, StoragePath};
+use vfs_contract::{Failure, Operation, Rejection, StorageError};
 
 use std::{any::Any, future::Future, num::NonZeroUsize, pin::Pin, sync::Arc};
 
@@ -32,6 +30,12 @@ pub trait Storage: Send + Sync {
     /// The complete driver declaration, stable for this handle's lifetime.
     /// This performs no I/O and must match the capabilities advertised at open.
     fn capabilities(&self) -> Capabilities;
+
+    /// The kinds accepted for observations and results on this handle.
+    /// Drivers with custom roots share their declaration with opened instances.
+    fn storage_kinds(&self) -> &vfs_contract::StorageKindRegistry {
+        &crate::application::driver_info::BUILTIN_KINDS
+    }
 
     /// Preferred transfer chunk size, shared by reads and writes. Plugin proxies
     /// cache a validated, bounded value during open; this getter performs no I/O.
@@ -132,7 +136,7 @@ impl EntrySlot<'_> {
         operation: Operation,
         address: &StoragePath,
     ) -> Result<(), StorageError> {
-        if self.parent.entry().entry_type() != EntryType::Directory
+        if !self.parent.entry().is_directory()
             || self.parent.entry().path().join(self.name).as_ref() != Ok(address)
             || self
                 .entry
@@ -194,7 +198,7 @@ pub trait OperationLookup: Send + Sync {
                 ));
             }
             if self.operation() != op
-                || parent.entry().entry_type() != EntryType::Directory
+                || !parent.entry().is_directory()
                 || link.entry().path() != request.path()
                 || parent.entry().path().join(name).as_ref() != Ok(request.path())
             {
@@ -444,6 +448,23 @@ fn unsupported<T: Send + 'static>(operation: Operation) -> StorageFuture<'static
             None,
         ))
     })
+}
+
+/// Validate both the operations and the exact set of physical roots at open.
+pub fn validate_storage_declaration(
+    info: &crate::application::driver_info::DriverInfo,
+    storage: &dyn Storage,
+) -> Result<(), crate::application::driver_error::LifecycleError> {
+    validate_storage_capabilities(info.capabilities(), storage)?;
+    let actual = storage.storage_kinds();
+    if actual.iter().len() != info.storage_kinds().iter().len()
+        || !actual.iter().all(|k| info.storage_kinds().contains(k))
+    {
+        return Err(crate::application::driver_error::LifecycleError::new(
+            crate::application::driver_error::LifecycleFailure::InvalidDeclaration,
+        ));
+    }
+    Ok(())
 }
 
 /// Reject an opened instance whose guarantees differ from its driver declaration.

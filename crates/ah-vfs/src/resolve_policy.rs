@@ -1,7 +1,7 @@
 //! Lookup rules derived from a concrete operation request.
 use super::ResolveFailure;
 use super::path::PathExpr;
-use ah_vfs_storage::{EntryType, Rejection, StoragePath};
+use vfs_contract::{Rejection, StorageKind, StoragePath};
 
 /// The execution context selects a policy for links before the final component.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -132,18 +132,16 @@ impl<'a> PathLookup<'a> {
     pub fn check_existing_target(
         self,
         address: &StoragePath,
-        entry_type: EntryType,
+        storage_kind: &StorageKind,
     ) -> Result<(), ResolveFailure> {
         self.check_address(address)?;
-        self.check_directory(entry_type == EntryType::Directory)?;
+        self.check_directory(storage_kind == &StorageKind::directory())?;
         match self.existing {
             ExistingTarget::Absent => Err(Rejection::AlreadyExists.into()),
-            ExistingTarget::RegularFile => match entry_type {
-                EntryType::File { .. } => Ok(()),
-                EntryType::Directory => Err(Rejection::IsDirectory.into()),
-                _ => Err(Rejection::NotRegularFile.into()),
-            },
-            ExistingTarget::NonDirectory if entry_type == EntryType::Directory => {
+            ExistingTarget::RegularFile => {
+                vfs_contract::request::check_regular_file(storage_kind).map_err(Into::into)
+            }
+            ExistingTarget::NonDirectory if storage_kind == &StorageKind::directory() => {
                 Err(Rejection::IsDirectory.into())
             }
             ExistingTarget::Any | ExistingTarget::Directory | ExistingTarget::NonDirectory => {

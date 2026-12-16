@@ -1,10 +1,10 @@
 #![allow(dead_code)]
 use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::path::RootedPath;
-use ah_vfs_storage::{Failure, Rejection};
+use vfs_contract::{Failure, Rejection};
 
 use ah_vfs::application::port::{Storage, StorageFileReader};
-use ah_vfs_storage::StoragePath;
+use vfs_contract::StoragePath;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -19,7 +19,7 @@ pub fn memory_config(
 }
 
 pub fn path(value: &str) -> TestResult<StoragePath> {
-    Ok(StoragePath::parse(value)?)
+    Ok(StoragePath::try_from(value)?)
 }
 
 pub async fn pool() -> TestResult<sqlx::SqlitePool> {
@@ -34,8 +34,8 @@ pub async fn put(storage: &dyn Storage, name: &str, bytes: &[u8]) -> TestResult 
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path(name)?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -61,7 +61,7 @@ pub async fn get(storage: &dyn Storage, name: &str) -> TestResult<Vec<u8>> {
             .read_file(
                 ah_vfs::resolve::operand::ReadOperand::new(
                     path(name)?.to_rooted_expr(),
-                    ah_vfs_storage::ReadRange::FULL,
+                    vfs_contract::ReadRange::FULL,
                 ),
                 Default::default(),
             )

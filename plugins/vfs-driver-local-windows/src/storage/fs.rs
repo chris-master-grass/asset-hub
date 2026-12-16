@@ -1,11 +1,11 @@
 //! Windows names, reparse-point policy and directory-relative filesystem I/O.
 use super::{TEMP_PREFIX, native};
-use ah_vfs_storage::{
-    BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
-};
-use ah_vfs_storage::{Entry, EntryName, EntryType, StoragePath};
 use cap_std::fs::{Dir, Metadata, MetadataExt};
 use std::io;
+use vfs_contract::{
+    BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
+};
+use vfs_contract::{Entry, EntryName, StorageKind, StoragePath};
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES};
 
 pub(super) fn error(operation: Operation, error: io::Error) -> StorageError {
@@ -82,20 +82,28 @@ pub(super) fn entry(
     path: StoragePath,
     metadata: Metadata,
 ) -> Result<Entry, StorageError> {
-    let kind = if metadata.file_type().is_symlink() {
-        EntryType::Symlink
-    } else if reparse(&metadata) {
-        EntryType::Other
-    } else if metadata.is_file() {
-        EntryType::file(Some(metadata.len()))
-    } else if metadata.is_dir() {
-        EntryType::Directory
+    let (kind, size) = if metadata.file_type().is_symlink() {
+        (StorageKind::symlink(), None)
+    } else if metadata.is_file() && !reparse(&metadata) {
+        (StorageKind::file(), Some(metadata.len()))
+    } else if metadata.is_dir() && !reparse(&metadata) {
+        (StorageKind::directory(), None)
     } else {
-        EntryType::Other
+        let special = crate::driver::WindowsLocalDriver::SPECIAL
+            .parse()
+            .map_err(|cause| {
+                StorageError::without_effects(
+                    operation,
+                    Failure::Contract(ContractViolation::InvalidDeclaration),
+                    Some(Box::new(cause)),
+                )
+            })?;
+        (special, None)
     };
     Entry::new(
         path,
         kind,
+        size,
         metadata.modified().ok().map(|time| time.into_std()),
     )
     .map_err(|cause| {
@@ -130,7 +138,7 @@ pub(super) fn regular_file(operation: Operation, metadata: &Metadata) -> Result<
     }
     Ok(())
 }
-fn list_path_error(operation: Operation, cause: ah_vfs_storage::PathError) -> StorageError {
+fn list_path_error(operation: Operation, cause: vfs_contract::StoragePathError) -> StorageError {
     StorageError::without_effects(
         operation,
         Failure::Rejected(Rejection::PathTooLong),
@@ -140,8 +148,8 @@ fn list_path_error(operation: Operation, cause: ah_vfs_storage::PathError) -> St
 
 pub(super) fn list_entries(
     dir: &Dir,
-    bound: &ah_vfs_storage::adapter::BoundListRequest,
-) -> Result<ah_vfs_storage::DirectoryPage, StorageError> {
+    bound: &vfs_contract::adapter::BoundListRequest,
+) -> Result<vfs_contract::DirectoryPage, StorageError> {
     let operation = Operation::List;
     let address = bound.selection().address();
     let mut names = std::collections::BTreeSet::new();
@@ -167,7 +175,7 @@ pub(super) fn list_entries(
                 None,
             )
         })?;
-        let name = EntryName::parse(&name).map_err(|cause| {
+        let name = EntryName::try_from(name.as_str()).map_err(|cause| {
             StorageError::without_effects(
                 operation,
                 Failure::Backend(BackendFailure::UnrepresentableName),
@@ -198,7 +206,7 @@ pub(super) fn list_entries(
             )
         })
         .collect::<Result<_, StorageError>>()?;
-    ah_vfs_storage::DirectoryPage::new(bound, entries, more).map_err(|cause| {
+    vfs_contract::DirectoryPage::new(bound, entries, more).map_err(|cause| {
         StorageError::without_effects(
             operation,
             Failure::Contract(ContractViolation::InvalidPage),

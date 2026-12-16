@@ -8,13 +8,13 @@ use ah_vfs::resolve::operand::{RemoveOperand, RenameOperand};
 use ah_vfs::resolve::path::PathExpr;
 use ah_vfs::resolve::path::RootedPath;
 use ah_vfs::resolve::policy::SymlinkAction;
-use ah_vfs_storage::{BackendFailure, Failure, Rejection};
-use ah_vfs_storage::{RemoveKind, RenameMode};
+use vfs_contract::{BackendFailure, Failure, Rejection};
+use vfs_contract::{RemoveKind, RenameMode};
 mod common;
 
 use ah_vfs::application::port::{Driver, Storage, StorageFileReader};
-use ah_vfs_storage::WriteMode;
-use ah_vfs_storage::{EntryType, StoragePath};
+use vfs_contract::WriteMode;
+use vfs_contract::{StorageKind, StoragePath};
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::{error::Error, path::PathBuf, sync::Arc};
@@ -51,8 +51,8 @@ async fn fixture() -> TestResult<Fixture> {
     })
 }
 
-fn path(value: &str) -> Result<StoragePath, ah_vfs_storage::PathError> {
-    StoragePath::parse(value)
+fn path(value: &str) -> Result<StoragePath, vfs_contract::StoragePathError> {
+    StoragePath::try_from(value)
 }
 
 async fn read_all(reader: &mut dyn StorageFileReader) -> TestResult<Vec<u8>> {
@@ -82,7 +82,7 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
             Default::default(),
         )
         .await?;
-    assert_eq!(root.entry_type(), EntryType::Directory);
+    assert_eq!(root.storage_kind(), &StorageKind::directory());
     let file = f
         .storage
         .stat_entry(
@@ -94,7 +94,7 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
         )
         .await?;
     assert_eq!(file.path().as_str(), "c.txt");
-    assert_eq!(file.entry_type(), EntryType::file(Some(3)));
+    assert_eq!(file.size(), Some(3));
     assert!(file.modified().is_some());
     assert!(matches!(
         f.storage
@@ -103,7 +103,7 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotFound)
     ));
 
-    use ah_vfs_storage::PageSize;
+    use vfs_contract::PageSize;
     let query = ListOperand::new(
         ListOperandTarget::Path(path("")?.to_rooted_expr()),
         PageSize::new(2)?,
@@ -117,7 +117,7 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
             .collect::<Vec<_>>(),
         ["a.txt", "b"]
     );
-    assert_eq!(first.entries()[1].entry_type(), EntryType::Directory);
+    assert_eq!(first.entries()[1].storage_kind(), &StorageKind::directory());
     let cursor = first.continuation().ok_or("expected continuation")?;
     assert_eq!(cursor.after().as_str(), "b");
     let second = f
@@ -155,8 +155,8 @@ async fn metadata_and_sorted_pagination_use_instance_relative_paths() -> TestRes
 #[tokio::test]
 async fn invalid_dir_queries_fail_explicitly() -> TestResult {
     let f = fixture().await?;
-    assert!(ah_vfs_storage::PageSize::new(1001).is_err());
-    assert!(ah_vfs_storage::EntryName::parse("../outside").is_err());
+    assert!(vfs_contract::PageSize::new(1001).is_err());
+    assert!(vfs_contract::EntryName::try_from("../outside").is_err());
     std::fs::write(f.root.join("file"), b"x")?;
     assert!(matches!(
         f.storage
@@ -186,7 +186,7 @@ async fn dir_creation_and_removal_preserve_root_and_nonempty_dirs() -> TestResul
             Default::default(),
         )
         .await?;
-    assert_eq!(entry.entry_type(), EntryType::Directory);
+    assert_eq!(entry.storage_kind(), &StorageKind::directory());
     f.storage
         .create_dir(
             ah_vfs::resolve::operand::CreateDirectoryOperand::new(
@@ -242,7 +242,7 @@ async fn dir_creation_and_removal_preserve_root_and_nonempty_dirs() -> TestResul
         )
         .await?;
     assert_eq!(root.path(), &path("")?);
-    assert_eq!(root.entry_type(), EntryType::Directory);
+    assert_eq!(root.storage_kind(), &StorageKind::directory());
     assert!(matches!(
         f.storage
             .create_dir(ah_vfs::resolve::operand::CreateDirectoryOperand::new(path("")?.to_rooted_expr(), ah_vfs::resolve::operand::CreateDirectoryMode::Single), Default::default())
@@ -270,8 +270,8 @@ async fn chunked_writes_publish_only_at_commit_and_reads_honor_ranges() -> TestR
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("data")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -296,10 +296,7 @@ async fn chunked_writes_publish_only_at_commit_and_reads_honor_ranges() -> TestR
     );
     let metadata = writer.commit().await?;
     assert_eq!(metadata.path(), &path("data")?);
-    assert_eq!(
-        metadata.entry_type(),
-        EntryType::file(Some(bytes.len() as u64))
-    );
+    assert_eq!(metadata.size(), Some(bytes.len() as u64));
     assert_eq!(std::fs::read(f.root.join("data"))?, bytes);
     assert!(matches!(
         writer.commit().await,
@@ -319,7 +316,7 @@ async fn chunked_writes_publish_only_at_commit_and_reads_honor_ranges() -> TestR
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
                 path("data")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -345,7 +342,7 @@ async fn chunked_writes_publish_only_at_commit_and_reads_honor_ranges() -> TestR
             .read_file(
                 ah_vfs::resolve::operand::ReadOperand::new(
                     path("data")?.to_rooted_expr(),
-                    ah_vfs_storage::ReadRange::new(offset, length)?,
+                    vfs_contract::ReadRange::new(offset, length)?,
                 ),
                 Default::default(),
             )
@@ -365,12 +362,12 @@ async fn unsupported_replacement_and_aborted_creation_leave_targets_unchanged() 
     std::fs::write(f.root.join("data"), b"original longer contents")?;
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), ah_vfs_storage::WriteMode::CreateNew, ah_vfs_storage::Publication::Staged), Default::default())
+            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
     assert!(matches!(
-        f.storage.write_file(ah_vfs::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), WriteMode::CreateOrReplace, ah_vfs_storage::Publication::Staged), Default::default()).await,
+        f.storage.write_file(ah_vfs::resolve::operand::WriteOperand::new(path("data")?.to_rooted_expr(), WriteMode::CreateOrReplace, vfs_contract::Publication::Staged), Default::default()).await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported)
     ));
     let mut writer = f
@@ -379,7 +376,7 @@ async fn unsupported_replacement_and_aborted_creation_leave_targets_unchanged() 
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("discard")?.to_rooted_expr(),
                 WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -412,13 +409,13 @@ async fn unsupported_replacement_and_aborted_creation_leave_targets_unchanged() 
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("empty")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
         .await?;
-    assert_eq!(empty.commit().await?.entry_type(), EntryType::file(Some(0)));
+    assert_eq!(empty.commit().await?.size(), Some(0));
     assert_eq!(std::fs::read_dir(&f.root)?.count(), 2);
     Ok(())
 }
@@ -431,8 +428,8 @@ async fn dropping_pending_writes_cleans_up_without_publishing() -> TestResult {
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("pending")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -452,8 +449,8 @@ async fn concurrent_create_new_writers_cannot_overwrite_each_other() -> TestResu
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("same")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -463,8 +460,8 @@ async fn concurrent_create_new_writers_cannot_overwrite_each_other() -> TestResu
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("same")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -493,8 +490,8 @@ async fn failed_commit_is_terminal_and_preserves_a_concurrently_created_target()
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("data")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -518,7 +515,7 @@ async fn failed_commit_is_terminal_and_preserves_a_concurrently_created_target()
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("directory")?.to_rooted_expr(),
                 WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -541,7 +538,7 @@ async fn sessions_keep_resources_after_the_storage_handle_is_dropped() -> TestRe
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
                 path("read")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -551,8 +548,8 @@ async fn sessions_keep_resources_after_the_storage_handle_is_dropped() -> TestRe
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("write")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -573,20 +570,20 @@ async fn wrong_entry_types_and_root_writes_are_rejected() -> TestResult {
     for name in ["", "directory"] {
         assert!(matches!(
             f.storage
-                .read_file(ah_vfs::resolve::operand::ReadOperand::new(path(name)?.to_rooted_expr(), ah_vfs_storage::ReadRange::FULL), Default::default())
+                .read_file(ah_vfs::resolve::operand::ReadOperand::new(path(name)?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
                 .await,
             Err(error) if error.failure() == Failure::Rejected(Rejection::IsDirectory)
         ));
     }
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("")?.to_rooted_expr(), ah_vfs_storage::WriteMode::CreateNew, ah_vfs_storage::Publication::Staged), Default::default())
+            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if ah_vfs::resolve::ResolveFailure::from_error(&error) == ah_vfs::resolve::ResolveFailure::RootProtected
     ));
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("directory")?.to_rooted_expr(), WriteMode::CreateNew, ah_vfs_storage::Publication::Staged), Default::default())
+            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("directory")?.to_rooted_expr(), WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
@@ -598,7 +595,7 @@ async fn wrong_entry_types_and_root_writes_are_rejected() -> TestResult {
     ));
     assert!(matches!(
         f.storage
-            .read_file(ah_vfs::resolve::operand::ReadOperand::new(path("missing")?.to_rooted_expr(), ah_vfs_storage::ReadRange::FULL), Default::default())
+            .read_file(ah_vfs::resolve::operand::ReadOperand::new(path("missing")?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotFound)
     ));
@@ -659,7 +656,7 @@ async fn rename_handles_files_dirs_conflicts_and_replacement() -> TestResult {
             Default::default(),
         )
         .await?;
-    assert_eq!(entry.entry_type(), EntryType::Directory);
+    assert_eq!(entry.storage_kind(), &StorageKind::directory());
     assert_eq!(std::fs::read(f.root.join("new/child"))?, b"child");
     assert!(
         f.storage
@@ -680,8 +677,8 @@ async fn rename_handles_files_dirs_conflicts_and_replacement() -> TestResult {
 #[tokio::test]
 async fn rename_uses_the_actual_slot_and_concurrent_arrivals_cannot_overwrite() -> TestResult {
     use ah_vfs::resolve::LookupContext;
-    use ah_vfs_storage::MutationOutcome;
     use std::os::unix::fs::symlink;
+    use vfs_contract::MutationOutcome;
 
     let f = fixture().await?;
     std::fs::create_dir_all(f.root.join("work/directory/child"))?;
@@ -719,7 +716,7 @@ async fn rename_uses_the_actual_slot_and_concurrent_arrivals_cannot_overwrite() 
     .err()
     .ok_or("directory moved into its own subtree")?;
     assert_eq!(error.failure(), Failure::InvalidRequest);
-    assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unchanged);
+    assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unchanged);
     assert!(f.root.join("work/directory/child").is_dir());
     let error = rename("first", "new/", RenameMode::NoReplace)?
         .await
@@ -760,7 +757,7 @@ async fn rename_uses_the_actual_slot_and_concurrent_arrivals_cannot_overwrite() 
 
 #[tokio::test]
 async fn anonymous_staging_reserves_no_entry_names() -> TestResult {
-    use ah_vfs_storage::Publication;
+    use vfs_contract::Publication;
 
     let f = fixture().await?;
     let name = ".asset-hub-write-report";
@@ -811,8 +808,8 @@ async fn anonymous_staging_reserves_no_entry_names() -> TestResult {
 
 #[tokio::test]
 async fn listing_reports_a_child_address_beyond_the_logical_limit() -> TestResult {
-    use ah_vfs_storage::MAX_PATH_BYTES;
     use cap_std::{ambient_authority, fs::Dir};
+    use vfs_contract::MAX_PATH_BYTES;
 
     let f = fixture().await?;
     let mut dir = Dir::open_ambient_dir(&f.root, ambient_authority())?;
@@ -860,8 +857,8 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
                     Default::default()
                 )
                 .await?
-                .entry_type(),
-            EntryType::Symlink
+                .storage_kind(),
+            &StorageKind::symlink()
         );
     }
     let target = ah_vfs::resolve::read_link(
@@ -895,23 +892,23 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
     assert!(
         page.entries()
             .iter()
-            .all(|n| n.entry_type() == EntryType::Symlink)
+            .all(|n| n.storage_kind() == &StorageKind::symlink())
     );
     assert!(matches!(
         f.storage
-            .read_file(ah_vfs::resolve::operand::ReadOperand::new(path("leaf")?.to_rooted_expr(), ah_vfs_storage::ReadRange::FULL), Default::default())
+            .read_file(ah_vfs::resolve::operand::ReadOperand::new(path("leaf")?.to_rooted_expr(), vfs_contract::ReadRange::FULL), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::NotFound)
     ));
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("leaf")?.to_rooted_expr(), WriteMode::CreateOrReplace, ah_vfs_storage::Publication::Staged), Default::default())
+            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("leaf")?.to_rooted_expr(), WriteMode::CreateOrReplace, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported)
     ));
     assert!(matches!(
         f.storage
-            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("dangling")?.to_rooted_expr(), ah_vfs_storage::WriteMode::CreateNew, ah_vfs_storage::Publication::Staged), Default::default())
+            .write_file(ah_vfs::resolve::operand::WriteOperand::new(path("dangling")?.to_rooted_expr(), vfs_contract::WriteMode::CreateNew, vfs_contract::Publication::Staged), Default::default())
             .await,
         Err(error) if error.failure() == Failure::Rejected(Rejection::AlreadyExists)
     ));
@@ -943,7 +940,7 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
             .read_file(
                 ah_vfs::resolve::operand::ReadOperand::new(
                     path("linked/file")?.to_rooted_expr(),
-                    ah_vfs_storage::ReadRange::FULL
+                    vfs_contract::ReadRange::FULL
                 ),
                 Default::default()
             )
@@ -955,8 +952,8 @@ async fn lookup_policy_controls_links_without_escaping_the_instance() -> TestRes
             .write_file(
                 ah_vfs::resolve::operand::WriteOperand::new(
                     path("linked/new")?.to_rooted_expr(),
-                    ah_vfs_storage::WriteMode::CreateNew,
-                    ah_vfs_storage::Publication::Staged
+                    vfs_contract::WriteMode::CreateNew,
+                    vfs_contract::Publication::Staged
                 ),
                 Default::default()
             )
@@ -1052,7 +1049,7 @@ async fn nested_writes_without_atomic_parent_binding_are_rejected_before_staging
     let request = ah_vfs::resolve::operand::WriteOperand::new(
         path("parent/file")?.to_rooted_expr(),
         WriteMode::CreateNew,
-        ah_vfs_storage::Publication::Atomic,
+        vfs_contract::Publication::Atomic,
     );
     assert!(
         matches!(f.storage.write_file(request, Default::default()).await,
@@ -1088,8 +1085,8 @@ async fn new_files_are_private() -> TestResult {
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("new")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -1100,33 +1097,25 @@ async fn new_files_are_private() -> TestResult {
 }
 
 #[tokio::test]
-async fn recursive_creation_failure_preserves_cause_operation_and_parent_effects() -> TestResult {
-    use ah_vfs_storage::{MutationOutcome, Operation};
+async fn invalid_component_fails_before_recursive_creation() -> TestResult {
     let f = fixture().await?;
-    let request = ah_vfs::resolve::operand::CreateDirectoryOperand::new(
-        (path(&format!("created/{}", "x".repeat(256)))?).to_rooted_expr(),
-        ah_vfs::resolve::operand::CreateDirectoryMode::Recursive,
+    let address = format!("created/{}", "x".repeat(256));
+    assert_eq!(
+        StoragePath::try_from(address.as_str()),
+        Err(vfs_contract::StoragePathError::InvalidComponent(
+            vfs_contract::EntryNameError::TooLong
+        ))
     );
-    let error = f
-        .storage
-        .create_dir(request, Default::default())
-        .await
-        .err()
-        .ok_or("native name limit accepted")?;
-    assert_eq!(error.operation(), Operation::CreateDirectory);
-    assert_eq!(error.failure(), Failure::Rejected(Rejection::NameTooLong));
-    assert_eq!(error.outcome(), MutationOutcome::Unknown);
-    assert!(f.root.join("created").is_dir());
-    assert_eq!(std::fs::read_dir(f.root.join("created"))?.count(), 0);
-
+    assert!(ah_vfs::resolve::path::PathExpr::parse(&address).is_err());
+    assert!(!f.root.join("created").exists());
     Ok(())
 }
 
 #[tokio::test]
 async fn recursive_creation_follows_existing_links_without_creating_dangling_targets() -> TestResult
 {
-    use ah_vfs_storage::MutationOutcome;
     use std::os::unix::fs::symlink;
+    use vfs_contract::MutationOutcome;
 
     let f = fixture().await?;
     std::fs::create_dir(f.root.join("existing"))?;
@@ -1168,7 +1157,7 @@ async fn recursive_creation_follows_existing_links_without_creating_dangling_tar
 
 #[tokio::test]
 async fn replacing_a_directory_during_the_initial_list_conflicts() -> TestResult {
-    use ah_vfs_storage::{MutationOutcome, PageSize};
+    use vfs_contract::{MutationOutcome, PageSize};
 
     let f = fixture().await?;
     std::fs::create_dir(f.root.join("selected"))?;
@@ -1200,8 +1189,8 @@ async fn replacing_a_directory_during_the_initial_list_conflicts() -> TestResult
 #[tokio::test]
 async fn directory_cursor_survives_alias_changes_but_rejects_replacement_and_other_instances()
 -> TestResult {
-    use ah_vfs_storage::PageSize;
     use std::os::unix::fs::symlink;
+    use vfs_contract::PageSize;
     let first = fixture().await?;
     let other = fixture().await?;
     for root in [&first.root, &other.root] {

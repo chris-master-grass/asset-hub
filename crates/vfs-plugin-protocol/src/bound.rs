@@ -1,6 +1,6 @@
 //! Decode canonical execution payloads separately from scope-owned observations.
 use crate::{BoundCall, BoundOp, BoundSlot, BoundTarget, EntrySlot};
-use ah_vfs_storage as d;
+use vfs_contract as d;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -64,7 +64,7 @@ impl Target {
         self.slot
             .as_ref()
             .map(|slot| slot.path.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(d::StoragePath::root)
     }
 }
 

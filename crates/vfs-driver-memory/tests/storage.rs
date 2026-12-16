@@ -2,15 +2,16 @@ use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::operand::{CreateDirectoryMode, CreateDirectoryOperand};
 use ah_vfs::resolve::operand::{RemoveOperand, RenameOperand};
 use ah_vfs::resolve::path::RootedPath;
-use ah_vfs_storage::{BackendFailure, Failure, Rejection};
-use ah_vfs_storage::{RemoveKind, RenameMode};
+use vfs_contract::StoragePathExt;
+use vfs_contract::{BackendFailure, Failure, Rejection};
+use vfs_contract::{RemoveKind, RenameMode};
 mod common;
 
 use ah_vfs::application::port::{Driver, Storage, validate_storage_capabilities};
-use ah_vfs_storage::EntryType;
-use ah_vfs_storage::{AttributeSupport, WriteMode};
 use common::*;
 use std::sync::Arc;
+use vfs_contract::StorageKind;
+use vfs_contract::{AttributeSupport, WriteMode};
 use vfs_driver_memory::{Capacity, CapacityUnit, MemoryDriver, MemoryStorage};
 
 fn storage(bytes: u64) -> TestResult<MemoryStorage> {
@@ -34,7 +35,7 @@ async fn declarations_cover_all_ports_and_optional_attributes_are_absent() -> Te
             Default::default(),
         )
         .await?;
-    assert_eq!(root.entry_type(), EntryType::Directory);
+    assert_eq!(root.storage_kind(), &StorageKind::directory());
     Ok(())
 }
 
@@ -45,8 +46,8 @@ async fn publication_is_staged_and_commit_is_terminal() -> TestResult {
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("file")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Atomic,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Atomic,
             ),
             Default::default(),
         )
@@ -57,7 +58,7 @@ async fn publication_is_staged_and_commit_is_terminal() -> TestResult {
     assert_eq!(storage.used_bytes(), 6);
     let metadata = writer.commit().await?;
     assert_eq!(metadata.path(), &path("file")?);
-    assert_eq!(metadata.entry_type(), EntryType::file(Some(6)));
+    assert_eq!(metadata.size(), Some(6));
     assert_eq!(get(&storage, "file").await?, b"onetwo");
     assert_eq!(
         writer
@@ -96,8 +97,8 @@ async fn abort_drop_and_unpolled_operations_never_publish_or_leak_quota() -> Tes
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("abort")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -119,8 +120,8 @@ async fn abort_drop_and_unpolled_operations_never_publish_or_leak_quota() -> Tes
             .write_file(
                 ah_vfs::resolve::operand::WriteOperand::new(
                     path("drop")?.to_rooted_expr(),
-                    ah_vfs_storage::WriteMode::CreateNew,
-                    ah_vfs_storage::Publication::Staged,
+                    vfs_contract::WriteMode::CreateNew,
+                    vfs_contract::Publication::Staged,
                 ),
                 Default::default(),
             )
@@ -152,7 +153,7 @@ async fn ranges_chunking_and_repeated_eof_follow_the_stream_contract() -> TestRe
             .read_file(
                 ah_vfs::resolve::operand::ReadOperand::new(
                     path("file")?.to_rooted_expr(),
-                    ah_vfs_storage::ReadRange::new(offset, length)?,
+                    vfs_contract::ReadRange::new(offset, length)?,
                 ),
                 Default::default(),
             )
@@ -176,8 +177,8 @@ async fn quota_counts_staging_and_failure_discards_the_stage() -> TestResult {
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("one")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -186,8 +187,8 @@ async fn quota_counts_staging_and_failure_discards_the_stage() -> TestResult {
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("two")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -213,7 +214,7 @@ async fn quota_counts_staging_and_failure_discards_the_stage() -> TestResult {
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("two")?.to_rooted_expr(),
                 WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -225,10 +226,7 @@ async fn quota_counts_staging_and_failure_discards_the_stage() -> TestResult {
         failure.failure(),
         Failure::Backend(BackendFailure::CapacityExceeded)
     );
-    assert_eq!(
-        failure.outcome(),
-        ah_vfs_storage::MutationOutcome::Unchanged
-    );
+    assert_eq!(failure.outcome(), vfs_contract::MutationOutcome::Unchanged);
     assert!(
         matches!(one.commit().await, Err(error) if error.failure() == Failure::Backend(BackendFailure::Closed))
     );
@@ -246,7 +244,7 @@ async fn readers_pin_old_versions_and_their_capacity_until_released() -> TestRes
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
                 path("file")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -256,7 +254,7 @@ async fn readers_pin_old_versions_and_their_capacity_until_released() -> TestRes
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("file")?.to_rooted_expr(),
                 WriteMode::CreateOrReplace,
-                ah_vfs_storage::Publication::Atomic,
+                vfs_contract::Publication::Atomic,
             ),
             Default::default(),
         )
@@ -272,7 +270,7 @@ async fn readers_pin_old_versions_and_their_capacity_until_released() -> TestRes
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
                 path("file")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -299,7 +297,7 @@ async fn full_capacity_replacement_requires_staging_room_and_keeps_original_on_a
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("file")?.to_rooted_expr(),
                 WriteMode::CreateOrReplace,
-                ah_vfs_storage::Publication::Atomic,
+                vfs_contract::Publication::Atomic,
             ),
             Default::default(),
         )
@@ -335,7 +333,7 @@ async fn directories_and_unicode_name_pagination_remain_hierarchical() -> TestRe
         ah_vfs::resolve::operand::ListOperandTarget::Path(path("dir")?.to_rooted_expr());
     loop {
         let query =
-            ah_vfs::resolve::operand::ListOperand::new(target, ah_vfs_storage::PageSize::new(2)?);
+            ah_vfs::resolve::operand::ListOperand::new(target, vfs_contract::PageSize::new(2)?);
         let page = storage.list_entries(&query, Default::default()).await?;
         names.extend(page.entries().iter().map(|entry| {
             entry
@@ -363,9 +361,9 @@ async fn directories_and_unicode_name_pagination_remain_hierarchical() -> TestRe
         Failure::Rejected(Rejection::DirectoryNotEmpty)
     );
     for after in ["a/b", "..", "", "a:b"] {
-        assert!(ah_vfs_storage::EntryName::parse(after).is_err());
+        assert!(vfs_contract::EntryName::try_from(after).is_err());
     }
-    assert!(ah_vfs_storage::PageSize::new(1001).is_err());
+    assert!(vfs_contract::PageSize::new(1001).is_err());
     Ok(())
 }
 
@@ -378,8 +376,8 @@ async fn invalid_parents_types_and_root_mutations_have_domain_errors() -> TestRe
             .write_file(
                 ah_vfs::resolve::operand::WriteOperand::new(
                     path("missing/file")?.to_rooted_expr(),
-                    ah_vfs_storage::WriteMode::CreateNew,
-                    ah_vfs_storage::Publication::Staged
+                    vfs_contract::WriteMode::CreateNew,
+                    vfs_contract::Publication::Staged
                 ),
                 Default::default()
             )
@@ -394,8 +392,8 @@ async fn invalid_parents_types_and_root_mutations_have_domain_errors() -> TestRe
             .write_file(
                 ah_vfs::resolve::operand::WriteOperand::new(
                     path("file/child")?.to_rooted_expr(),
-                    ah_vfs_storage::WriteMode::CreateNew,
-                    ah_vfs_storage::Publication::Staged
+                    vfs_contract::WriteMode::CreateNew,
+                    vfs_contract::Publication::Staged
                 ),
                 Default::default()
             )
@@ -425,7 +423,7 @@ async fn invalid_parents_types_and_root_mutations_have_domain_errors() -> TestRe
             .read_file(
                 ah_vfs::resolve::operand::ReadOperand::new(
                     path("")?.to_rooted_expr(),
-                    ah_vfs_storage::ReadRange::FULL
+                    vfs_contract::ReadRange::FULL
                 ),
                 Default::default()
             )
@@ -459,8 +457,8 @@ async fn invalid_parents_types_and_root_mutations_have_domain_errors() -> TestRe
                 .write_file(
                     ah_vfs::resolve::operand::WriteOperand::new(
                         path("")?.to_rooted_expr(),
-                        ah_vfs_storage::WriteMode::CreateNew,
-                        ah_vfs_storage::Publication::Staged
+                        vfs_contract::WriteMode::CreateNew,
+                        vfs_contract::Publication::Staged
                     ),
                     Default::default()
                 )
@@ -543,7 +541,7 @@ async fn subtree_rename_and_atomic_replacement_preserve_contents() -> TestResult
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn directory_replacement_serializes_with_a_concurrent_insert() -> TestResult {
-    use ah_vfs_storage::MutationOutcome;
+    use vfs_contract::MutationOutcome;
 
     let storage = Arc::new(storage(64)?);
     mkdir(storage.as_ref(), "source").await?;
@@ -632,7 +630,9 @@ async fn failed_renames_leave_every_entry_and_quota_unchanged() -> TestResult {
     assert!(exists(&storage, "dir/sub").await?);
     assert!(exists(&storage, "other/sub").await?);
     assert_eq!(storage.used_bytes(), 4);
-    let long = "x".repeat(4094);
+    let parent = vec!["x".repeat(255); 15].join("/");
+    mkdir(&storage, &parent).await?;
+    let long = format!("{parent}/{}", "x".repeat(254));
     assert_eq!(
         storage
             .move_entry(
@@ -661,8 +661,8 @@ async fn changed_parent_rejects_publication_and_failed_commit_is_terminal() -> T
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("dir/file")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -700,8 +700,8 @@ async fn concurrent_create_new_publication_has_one_winner_and_refunds_loser() ->
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("file")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -710,8 +710,8 @@ async fn concurrent_create_new_publication_has_one_winner_and_refunds_loser() ->
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("file")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -743,8 +743,8 @@ async fn concurrent_writers_cannot_overcommit_instance_quota() -> TestResult {
                 .write_file(
                     ah_vfs::resolve::operand::WriteOperand::new(
                         file.to_rooted_expr(),
-                        ah_vfs_storage::WriteMode::CreateNew,
-                        ah_vfs_storage::Publication::Staged,
+                        vfs_contract::WriteMode::CreateNew,
+                        vfs_contract::Publication::Staged,
                     ),
                     Default::default(),
                 )
@@ -752,7 +752,7 @@ async fn concurrent_writers_cannot_overcommit_instance_quota() -> TestResult {
             barrier.wait().await;
             writer.write_chunk(b"1234").await?;
             writer.commit().await?;
-            Ok::<_, ah_vfs_storage::StorageError>(())
+            Ok::<_, vfs_contract::StorageError>(())
         }));
     }
     let mut success = 0;
@@ -778,7 +778,7 @@ async fn streams_keep_resources_alive_after_the_storage_handle_is_dropped() -> T
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
                 path("existing")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -787,8 +787,8 @@ async fn streams_keep_resources_alive_after_the_storage_handle_is_dropped() -> T
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path("new")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -796,9 +796,6 @@ async fn streams_keep_resources_alive_after_the_storage_handle_is_dropped() -> T
     drop(storage);
     assert_eq!(collect(reader.as_mut()).await?, b"retained");
     writer.write_chunk(b"new").await?;
-    assert_eq!(
-        writer.commit().await?.entry_type(),
-        EntryType::file(Some(3))
-    );
+    assert_eq!(writer.commit().await?.size(), Some(3));
     Ok(())
 }

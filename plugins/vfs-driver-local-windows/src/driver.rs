@@ -10,7 +10,7 @@ use ah_vfs::application::port::{
 };
 use ah_vfs::domain::DriverKey;
 use ah_vfs::domain::namespace::ChildMountPolicy;
-use ah_vfs_storage::{
+use vfs_contract::{
     Capabilities, DirectorySupport, Publication, ReadSupport, RenameSupport, WriteSupport,
 };
 
@@ -39,10 +39,14 @@ impl WindowsLocalDriver {
             .with_rename(RenameSupport::Both)
     }
 
+    pub(crate) const SPECIAL: &str = "windows:special";
     pub const KEY: &str = "local";
     pub fn new() -> Result<Self, WindowsLocalDriverError> {
+        let mut kinds = vfs_contract::StorageKindRegistry::builder();
+        kinds.register(Self::SPECIAL.parse()?);
         Ok(Self {
             info: DriverInfo::builder()
+                .storage_kinds(kinds.build()?)
                 .maybe_instance_config_schema(instance_config_schema())
                 .capabilities(Self::supported_capabilities())
                 .key(DriverKey::parse(Self::KEY).map_err(WindowsLocalDriverError::from)?)
@@ -91,7 +95,7 @@ impl Driver for WindowsLocalDriver {
                 return Err(WindowsLocalDriverError::InvalidData.into());
             }
             Ok(Arc::new(
-                WindowsLocalStorage::open(root)
+                WindowsLocalStorage::open(root, self.info.storage_kinds().clone())
                     .await
                     .map_err(DriverError::from)?,
             ) as Arc<dyn Storage>)

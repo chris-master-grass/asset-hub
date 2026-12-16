@@ -1,9 +1,9 @@
 //! Bounded directory bindings for backends that pin native directory handles.
-use ah_vfs_storage::{
+use std::{collections::VecDeque, sync::Mutex};
+use vfs_contract::{
     BackendFailure, Failure, Operation, Rejection, StorageError, StoragePath,
     adapter::{DirectoryIdentity, DirectorySelection},
 };
-use std::{collections::VecDeque, sync::Mutex};
 
 struct Binding<H> {
     selection: DirectorySelection,

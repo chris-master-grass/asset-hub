@@ -7,9 +7,9 @@ use ah_vfs::resolve::{
     path::{LookupStart, PathComponent, PathExpr, RootedPath},
     policy::SymlinkAction,
 };
-use ah_vfs_storage::{
-    BackendFailure, Entry, EntryType, Failure, MAX_PATH_BYTES, MutationOutcome, Operation,
-    Publication, RemoveKind, RenameMode, StorageError, StoragePath, WriteMode,
+use vfs_contract::{
+    BackendFailure, Entry, Failure, MAX_PATH_BYTES, MutationOutcome, Operation, Publication,
+    RemoveKind, RenameMode, StorageError, StorageKind, StoragePath, WriteMode,
 };
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -67,15 +67,16 @@ fn external_executors_can_match_closed_grammar_and_policies() -> Result {
 
 #[test]
 fn selected_entry_addresses_become_exact_instance_rooted_request_operands() -> Result {
-    let maximum = "x".repeat(MAX_PATH_BYTES);
+    let maximum = format!("{}/", "x".repeat(255)).repeat(15) + &"x".repeat(254) + "/z";
+    assert_eq!(maximum.len(), MAX_PATH_BYTES);
     for text in ["", "file", "docs/Report", "文档/é/e\u{301}", &maximum] {
-        let address = StoragePath::parse(text)?;
+        let address = StoragePath::try_from(text)?;
         let entry_type = if address.is_root() {
-            EntryType::Directory
+            StorageKind::directory()
         } else {
-            EntryType::file(None)
+            StorageKind::file()
         };
-        let selected = Entry::new(address, entry_type, None)?;
+        let selected = Entry::new(address, entry_type, None, None)?;
         let request = StatOperand::new(selected.path().to_rooted_expr(), SymlinkAction::Preserve);
 
         let operand = request.lookup().path();
@@ -141,7 +142,10 @@ fn operation_requests_protect_the_selected_root_and_validate_entry_operands() ->
             Err(OperandError::ExpectedEntryName),
         );
     }
-    let maximum = PathExpr::parse(&format!("/{}/", "a".repeat(MAX_PATH_BYTES)))?;
+    let maximum = PathExpr::parse(&format!(
+        "/{}/",
+        (format!("{}/", "a".repeat(255)).repeat(15) + &"a".repeat(254) + "/z")
+    ))?;
     assert_eq!(
         RemoveOperand::new(maximum.clone(), RemoveKind::EmptyDirectory)?.path(),
         &maximum
@@ -157,7 +161,7 @@ fn operation_requests_protect_the_selected_root_and_validate_entry_operands() ->
     assert_eq!(
         recursive
             .lookup()
-            .check_existing_target(&root, EntryType::Directory),
+            .check_existing_target(&root, &StorageKind::directory()),
         Ok(())
     );
     Ok(())

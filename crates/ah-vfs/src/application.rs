@@ -1,5 +1,6 @@
 //! Virtual filesystem use cases and application boundaries.
 
+mod classification;
 pub mod driver_catalog;
 pub mod driver_error;
 pub mod driver_info;

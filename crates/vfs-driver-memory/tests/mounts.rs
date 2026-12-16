@@ -1,6 +1,6 @@
 use ah_vfs::application::mount_runtime::MountRuntime;
 use ah_vfs::resolve::operand::CreateDirectoryMode;
-use ah_vfs_storage::{BackendFailure, Failure, Rejection};
+use vfs_contract::{BackendFailure, Failure, Rejection};
 mod common;
 
 use ah_vfs::application::driver_catalog::DriverCatalog;
@@ -15,10 +15,10 @@ use ah_vfs::application::service::{EntryService, MountService};
 use ah_vfs::domain::namespace::{MountTableError, VirtualPath};
 use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
 use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
-use ah_vfs_storage::EntryType;
-use ah_vfs_storage::WriteMode;
 use common::*;
 use std::{num::NonZeroUsize, sync::Arc};
+use vfs_contract::StorageKind;
+use vfs_contract::WriteMode;
 use vfs_driver_memory::{CapacityUnit, MemoryDriver};
 
 struct Fixture {
@@ -79,7 +79,7 @@ async fn write(entries: &EntryService, value: &str, bytes: &[u8]) -> TestResult 
         .write_file(WriteFileRequest {
             path: virtual_path(value)?,
             mode: WriteMode::CreateNew,
-            publication: ah_vfs_storage::Publication::Atomic,
+            publication: vfs_contract::Publication::Atomic,
         })
         .await?;
     writer.write_chunk(bytes).await?;
@@ -92,7 +92,7 @@ async fn read(entries: &EntryService, value: &str) -> TestResult<Vec<u8>> {
     let mut reader = entries
         .read_file(ReadFileRequest {
             path: virtual_path(value)?,
-            range: ah_vfs_storage::ReadRange::new(0, None)?,
+            range: vfs_contract::ReadRange::new(0, None)?,
         })
         .await?;
     let mut bytes = Vec::new();
@@ -122,7 +122,7 @@ async fn mount_disable_enable_unmount_remount_preserves_instance_and_open_stream
         .write_file(WriteFileRequest {
             path: virtual_path("/ram/pending")?,
             mode: WriteMode::CreateNew,
-            publication: ah_vfs_storage::Publication::Atomic,
+            publication: vfs_contract::Publication::Atomic,
         })
         .await?;
     writer.write_chunk(b"pending").await?;
@@ -130,7 +130,7 @@ async fn mount_disable_enable_unmount_remount_preserves_instance_and_open_stream
         .entries
         .read_file(ReadFileRequest {
             path: virtual_path("/ram/file")?,
-            range: ah_vfs_storage::ReadRange::new(0, None)?,
+            range: vfs_contract::ReadRange::new(0, None)?,
         })
         .await?;
     f.mounts.disable(mounted.id).await?;
@@ -138,7 +138,7 @@ async fn mount_disable_enable_unmount_remount_preserves_instance_and_open_stream
         f.entries
             .read_file(ReadFileRequest {
                 path: virtual_path("/ram/file")?,
-                range: ah_vfs_storage::ReadRange::new(0, None)?,
+                range: vfs_contract::ReadRange::new(0, None)?,
             })
             .await,
         Err(EntryError::Table(MountTableError::Disabled(_)))
@@ -227,7 +227,7 @@ async fn nested_mounts_overlay_backend_entries_and_synthesize_missing_parents() 
     write(&f.entries, "/virtual/ram/file", b"nested").await?;
     let view = f.entries.stat_entry(&virtual_path("/virtual")?).await?;
     assert_eq!(view.origin, EntryOrigin::SyntheticDir);
-    assert_eq!(view.kind, EntryType::Directory);
+    assert_eq!(view.storage_kind(), &StorageKind::directory());
     let page = f
         .entries
         .list_entries(&virtual_path("/virtual")?, DirQuery::default())
@@ -240,7 +240,7 @@ async fn nested_mounts_overlay_backend_entries_and_synthesize_missing_parents() 
         f.entries
             .read_file(ReadFileRequest {
                 path: virtual_path("/virtual/ram/file")?,
-                range: ah_vfs_storage::ReadRange::new(0, None)?,
+                range: vfs_contract::ReadRange::new(0, None)?,
             })
             .await
             .is_err()
@@ -270,7 +270,7 @@ async fn same_instance_can_be_mounted_twice_but_moves_cannot_cross_mount_boundar
             .move_entry(MoveEntryRequest::new(
                 "/file",
                 "/alias/new",
-                ah_vfs_storage::RenameMode::NoReplace
+                vfs_contract::RenameMode::NoReplace
             )?)
             .await,
         Err(EntryError::CrossMountMove)
@@ -279,7 +279,7 @@ async fn same_instance_can_be_mounted_twice_but_moves_cannot_cross_mount_boundar
         f.entries
             .remove_entry(RemoveEntryRequest::new(
                 "/alias",
-                ah_vfs_storage::RemoveKind::EmptyDirectory
+                vfs_contract::RemoveKind::EmptyDirectory
             )?)
             .await,
         Err(EntryError::MountBoundary(_))
@@ -289,7 +289,7 @@ async fn same_instance_can_be_mounted_twice_but_moves_cannot_cross_mount_boundar
 
 #[tokio::test]
 async fn remove_and_rename_use_explicit_kinds_and_keep_vfs_namespace_owned_entries() -> TestResult {
-    use ah_vfs_storage::{RemoveKind, RenameMode};
+    use vfs_contract::{RemoveKind, RenameMode};
 
     let f = fixture().await?;
     f.mounts
@@ -389,7 +389,7 @@ async fn create_dir_at_the_application_entry_preserves_a_trailing_slash() -> Tes
         .write_file(WriteFileRequest {
             path: virtual_path("/file")?,
             mode: WriteMode::CreateNew,
-            publication: ah_vfs_storage::Publication::Atomic,
+            publication: vfs_contract::Publication::Atomic,
         })
         .await?;
     writer.commit().await?;
@@ -426,7 +426,7 @@ async fn capacity_and_unsupported_attribute_failures_reach_vfs_as_domain_errors(
         .write_file(WriteFileRequest {
             path: virtual_path("/small/file")?,
             mode: WriteMode::CreateNew,
-            publication: ah_vfs_storage::Publication::Atomic,
+            publication: vfs_contract::Publication::Atomic,
         })
         .await?;
     let error = writer
@@ -443,7 +443,7 @@ async fn capacity_and_unsupported_attribute_failures_reach_vfs_as_domain_errors(
     );
     let error = f
         .entries
-        .attribute("/small", ah_vfs_storage::AttributeAction::GetPermissions)
+        .attribute("/small", vfs_contract::AttributeAction::GetPermissions)
         .await
         .err()
         .ok_or("unsupported")?;
@@ -455,7 +455,7 @@ async fn capacity_and_unsupported_attribute_failures_reach_vfs_as_domain_errors(
         .entries
         .attribute(
             "/small",
-            ah_vfs_storage::AttributeAction::list_xattrs(NonZeroUsize::MIN),
+            vfs_contract::AttributeAction::list_xattrs(NonZeroUsize::MIN),
         )
         .await
         .err()
@@ -493,5 +493,40 @@ async fn root_initialization_and_enable_persist_configuration_without_opening_ba
         error,
         EntryError::Driver(DriverError::InstanceNotFound(_))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn commit_and_rename_classify_the_published_path_without_changing_file_io() -> TestResult {
+    use vfs_entry::{EntryType, EntryTypeRegistry};
+    let f = fixture().await?;
+    let image = EntryType::try_from("media:image")?;
+    let mut types = EntryTypeRegistry::builder();
+    types.register(image.clone(), EntryType::file());
+    let selected = image.clone();
+    let entries = f.entries.with_entry_types(types, move |path, _| {
+        path.as_str().ends_with(".png").then(|| selected.clone())
+    })?;
+    let mut writer = entries
+        .write_file(WriteFileRequest {
+            path: virtual_path("/image.png")?,
+            mode: WriteMode::CreateNew,
+            publication: vfs_contract::Publication::Atomic,
+        })
+        .await?;
+    writer.write_chunk(b"data").await?;
+    let published = writer.commit().await?;
+    assert_eq!(published.entry_type(), &image);
+    assert_eq!(published.size(), Some(4));
+    let moved = entries
+        .move_entry(MoveEntryRequest::new(
+            "/image.png",
+            "/plain",
+            vfs_contract::RenameMode::NoReplace,
+        )?)
+        .await?;
+    assert_eq!(moved.entry_type(), &EntryType::file());
+    assert_eq!(moved.storage_kind(), published.storage_kind());
+    assert_eq!(read(&entries, "/plain").await?, b"data");
     Ok(())
 }

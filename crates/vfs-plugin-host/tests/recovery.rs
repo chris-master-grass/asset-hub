@@ -3,12 +3,12 @@ use ah_vfs::domain::InstanceId;
 use ah_vfs::resolve::LookupContext;
 use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::path::RootedPath;
-use ah_vfs_storage::{BackendFailure, Failure, Operation, Rejection, StorageError};
-use ah_vfs_storage::{Entry, StoragePath};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
+use vfs_contract::{BackendFailure, Failure, Operation, Rejection, StorageError};
+use vfs_contract::{Entry, StoragePath};
 use vfs_plugin_host::{
     OpenFuture, OpenedStorage, PluginDriver, SessionTransport, Transport, TransportFuture,
 };
@@ -83,6 +83,7 @@ impl Peer {
 
             settings_schema: None,
             instance_schema: None,
+            storage_kinds: vec![],
             config_version: 1,
         }
     }
@@ -171,7 +172,7 @@ impl SessionTransport for Peer {
                 Op::BeginLookup(p::LookupHandle { handle: 1, .. }) => {
                     Value::OpenedLookup(p::OpenedLookup {
                         handle: self.next.fetch_add(1, Ordering::SeqCst),
-                        root: Some(observation(100, "", p::EntryKind::Dir)),
+                        root: Some(observation(100, "", "core:directory")),
                     })
                 }
                 Op::ObserveChild(p::ObserveChild {
@@ -185,10 +186,10 @@ impl SessionTransport for Peer {
                     let observed = match (parent, name.as_str()) {
                         (100, "docs") => {
                             assert_eq!(lookup, 2);
-                            observation(101, "docs", p::EntryKind::Dir)
+                            observation(101, "docs", "core:directory")
                         }
-                        (101, "sub") => observation(102, "docs/sub", p::EntryKind::Dir),
-                        (101, "link") => observation(103, "docs/link", p::EntryKind::Symlink),
+                        (101, "sub") => observation(102, "docs/sub", "core:directory"),
+                        (101, "link") => observation(103, "docs/link", "core:symlink"),
                         (100, "file") if operation == Operation::Write => {
                             return Err(StorageError::without_effects(
                                 operation,
@@ -198,7 +199,7 @@ impl SessionTransport for Peer {
                             .into());
                         }
                         (100, "file") => {
-                            let mut entry = observation(104, "file", p::EntryKind::File);
+                            let mut entry = observation(104, "file", "core:file");
                             if let Some(entry) = &mut entry.entry {
                                 entry.size = Some(current as u64);
                             }
@@ -231,7 +232,7 @@ impl SessionTransport for Peer {
                 Op::Execute(call) => match call.operation {
                     Some(p::BoundOp::Stat(_)) => Value::Entry(p::Entry {
                         path: "file".into(),
-                        kind: p::EntryKind::File.into(),
+                        kind: "core:file".into(),
                         size: Some(current as u64),
                         modified: None,
                     }),
@@ -259,7 +260,7 @@ impl SessionTransport for Peer {
         })
     }
 }
-fn observation(id: u64, path: &str, kind: p::EntryKind) -> p::ObservedEntry {
+fn observation(id: u64, path: &str, kind: &str) -> p::ObservedEntry {
     p::ObservedEntry {
         id,
         entry: Some(p::Entry {
@@ -287,7 +288,7 @@ async fn open(driver: &PluginDriver) -> Result<Arc<dyn Storage>> {
         .await?)
 }
 async fn stat(storage: &dyn Storage) -> std::result::Result<Entry, StorageError> {
-    let path = StoragePath::parse("file").map_err(|cause| {
+    let path = StoragePath::try_from("file").map_err(|cause| {
         StorageError::without_effects(
             Operation::Stat,
             Failure::Rejected(Rejection::UnsupportedName),
@@ -313,8 +314,8 @@ async fn new_opens_share_recovery_and_old_resources_stay_stale() -> Result {
     let mut reader = old
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                StoragePath::try_from("file")?.to_rooted_expr(),
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -339,10 +340,7 @@ async fn new_opens_share_recovery_and_old_resources_stay_stale() -> Result {
     }
     for task in opens {
         let storage = task.await??;
-        assert_eq!(
-            stat(storage.as_ref()).await?.entry_type(),
-            ah_vfs_storage::EntryType::file(Some(2))
-        );
+        assert_eq!(stat(storage.as_ref()).await?.size(), Some(2));
     }
     assert_eq!(peer.descriptions.load(Ordering::SeqCst), 2);
     let initialized = peer
@@ -386,9 +384,9 @@ async fn unknown_commit_is_not_replayed_during_recovery() -> Result {
     let mut writer = old
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                StoragePath::try_from("file")?.to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -399,12 +397,9 @@ async fn unknown_commit_is_not_replayed_during_recovery() -> Result {
         error.failure(),
         Failure::Backend(BackendFailure::Unavailable)
     );
-    assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unknown);
+    assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unknown);
     let new = open(&driver).await?;
-    assert_eq!(
-        stat(new.as_ref()).await?.entry_type(),
-        ah_vfs_storage::EntryType::file(Some(2))
-    );
+    assert_eq!(stat(new.as_ref()).await?.size(), Some(2));
     assert_eq!(
         writer
             .commit()
@@ -464,10 +459,7 @@ async fn failed_and_cancelled_recovery_can_be_followed_by_new_opens() -> Result 
     task.abort();
     peer.resume.notify_one();
     let new = open(&driver).await?;
-    assert_eq!(
-        stat(new.as_ref()).await?.entry_type(),
-        ah_vfs_storage::EntryType::file(Some(2))
-    );
+    assert_eq!(stat(new.as_ref()).await?.size(), Some(2));
     assert_eq!(
         peer.initialized.lock().map_err(|_| "settings lock")?.len(),
         2
@@ -530,10 +522,7 @@ async fn stale_open_recreates_transport_describes_initializes_and_opens_once_mor
         .initialize([("setting".into(), "original".into())].into())
         .await?;
     let storage = open(&driver).await?;
-    assert_eq!(
-        stat(storage.as_ref()).await?.entry_type(),
-        ah_vfs_storage::EntryType::file(Some(2))
-    );
+    assert_eq!(stat(storage.as_ref()).await?.size(), Some(2));
     assert_eq!(factory.connections.load(Ordering::SeqCst), 2);
     assert_eq!(peer.descriptions.load(Ordering::SeqCst), 2);
     let initialized = peer.initialized.lock().map_err(|_| "settings lock")?;
@@ -551,7 +540,7 @@ async fn host_resolves_the_operand_using_only_bound_child_observations() -> Resu
         storage.as_ref(),
         ah_vfs::resolve::path::PathExpr::parse("../link")?,
         LookupContext {
-            working_directory: StoragePath::parse("docs/sub")?,
+            working_directory: StoragePath::try_from("docs/sub")?,
             intermediate_symlinks: ah_vfs::resolve::policy::IntermediateSymlinks::Reject,
         },
     )

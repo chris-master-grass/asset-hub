@@ -1,13 +1,5 @@
 use crate::Capacity;
 use ah_vfs::application::port::{OperationLookup, Storage, StorageFuture};
-use ah_vfs_storage::{
-    BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
-};
-use ah_vfs_storage::{
-    Capabilities, DirectoryCursor, DirectoryPage,
-    adapter::{BoundListRequest, DirectorySelection},
-};
-use ah_vfs_storage::{Entry, EntryType, StoragePath};
 use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
@@ -17,6 +9,14 @@ use std::{
     },
     time::SystemTime,
 };
+use vfs_contract::{
+    BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
+};
+use vfs_contract::{
+    Capabilities, DirectoryCursor, DirectoryPage,
+    adapter::{BoundListRequest, DirectorySelection},
+};
+use vfs_contract::{Entry, StorageKind, StoragePath};
 
 pub(crate) mod contract;
 mod file_reader;
@@ -24,7 +24,7 @@ mod file_writer;
 
 const CHUNK_SIZE: usize = 64 * 1024;
 
-fn path_error(operation: Operation, cause: ah_vfs_storage::PathError) -> StorageError {
+fn path_error(operation: Operation, cause: vfs_contract::StoragePathError) -> StorageError {
     StorageError::without_effects(
         operation,
         Failure::Rejected(Rejection::PathTooLong),
@@ -32,7 +32,7 @@ fn path_error(operation: Operation, cause: ah_vfs_storage::PathError) -> Storage
     )
 }
 
-fn metadata_error(operation: Operation, cause: ah_vfs_storage::EntryError) -> StorageError {
+fn metadata_error(operation: Operation, cause: vfs_contract::EntryError) -> StorageError {
     StorageError::without_effects(
         operation,
         Failure::Contract(ContractViolation::InvalidResponse),
@@ -98,9 +98,9 @@ impl Drop for Blob {
 
 #[derive(Clone)]
 enum EntryData {
-    Dir(Arc<ah_vfs_storage::adapter::DirectoryIdentity>),
+    Dir(Arc<vfs_contract::adapter::DirectoryIdentity>),
     File(Arc<Blob>),
-    Link(Arc<ah_vfs_storage::LinkTarget>),
+    Link(Arc<vfs_contract::LinkTarget>),
 }
 
 #[derive(Clone)]
@@ -113,7 +113,7 @@ impl MemoryEntry {
     fn dir() -> Self {
         Self {
             data: EntryData::Dir(Arc::new(
-                ah_vfs_storage::adapter::DirectoryIdentity::from_bytes(
+                vfs_contract::adapter::DirectoryIdentity::from_bytes(
                     *ah_id::UuidV7::new().as_ref().as_bytes(),
                 ),
             )),
@@ -121,16 +121,20 @@ impl MemoryEntry {
         }
     }
 
-    fn entry_type(&self) -> EntryType {
-        match &self.data {
-            EntryData::Dir(_) => EntryType::Directory,
-            EntryData::File(blob) => EntryType::file(Some(blob.bytes.len() as u64)),
-            EntryData::Link(_) => EntryType::Symlink,
+    fn storage_kind(&self) -> StorageKind {
+        match self.data {
+            EntryData::Dir(_) => StorageKind::directory(),
+            EntryData::File(_) => StorageKind::file(),
+            EntryData::Link(_) => StorageKind::symlink(),
         }
     }
 
-    fn metadata(&self, path: StoragePath) -> Result<Entry, ah_vfs_storage::EntryError> {
-        Entry::new(path, self.entry_type(), Some(self.modified))
+    fn metadata(&self, path: StoragePath) -> Result<Entry, vfs_contract::EntryError> {
+        let size = match &self.data {
+            EntryData::File(blob) => Some(blob.bytes.len() as u64),
+            _ => None,
+        };
+        Entry::new(path, self.storage_kind(), size, Some(self.modified))
     }
 }
 

@@ -1,9 +1,9 @@
 //! Real Rust component for host authorization and execution integration tests.
-use ah_vfs_storage::{
-    BackendFailure, Capabilities, Entry, EntryName, EntryType, Failure, LinkTarget, Operation,
-    Rejection, StoragePath,
-};
 use std::num::NonZeroUsize;
+use vfs_contract::{
+    BackendFailure, Capabilities, Entry, EntryName, Failure, LinkTarget, Operation, Rejection,
+    StorageKind, StoragePath,
+};
 use vfs_plugin_guest::api::{self, Description, Guest, GuestStorage};
 use vfs_plugin_protocol as p;
 
@@ -130,6 +130,7 @@ impl Guest for Probe {
             required_host_capabilities: vec![],
             settings_schema: None,
             instance_schema: None,
+            storage_kinds: vec!["probe:device".into()],
             config_version: 1,
         }
     }
@@ -160,7 +161,7 @@ impl Guest for Probe {
 }
 
 impl GuestStorage for Probe {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         Capabilities::default().with_stat(true).with_read_link(true)
     }
 
@@ -183,26 +184,34 @@ impl LinkLookup {
 
 impl api::GuestLookup for LinkLookup {
     fn root(&mut self) -> api::Result<(u64, Entry)> {
-        let entry = Entry::new(StoragePath::root(), EntryType::Directory, None)
+        let entry = Entry::new(StoragePath::root(), StorageKind::directory(), None, None)
             .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
         Ok((1, entry))
     }
 
     fn observe(&mut self, parent: u64, name: &EntryName) -> api::Result<(u64, Entry)> {
+        if self.0 == Operation::Stat && parent == 1 && name.as_str() == "device" {
+            let request = StoragePath::try_from("device")
+                .map_err(|_| self.failure(Failure::InvalidBinding))?;
+            return Ok((
+                5,
+                self.execute_stat(5, vfs_contract::StatRequest::new(request))?,
+            ));
+        }
         if self.0 == Operation::Stat {
             return Err(self.failure(Failure::Rejected(Rejection::NotFound)));
         }
         let (id, path, kind) = match (parent, name.as_str()) {
-            (1, "alias") => (2, "alias", EntryType::Symlink),
-            (1, "dir") => (3, "dir", EntryType::Directory),
-            (3, "link") => (4, "dir/link", EntryType::Symlink),
+            (1, "alias") => (2, "alias", StorageKind::symlink()),
+            (1, "dir") => (3, "dir", StorageKind::directory()),
+            (3, "link") => (4, "dir/link", StorageKind::symlink()),
             (1 | 3, _) => return Err(self.failure(Failure::Rejected(Rejection::NotFound))),
             (2 | 4, _) => return Err(self.failure(Failure::Rejected(Rejection::NotDirectory))),
             _ => return Err(self.failure(Failure::Backend(BackendFailure::Stale))),
         };
-        let path = StoragePath::parse(path)
+        let path = StoragePath::try_from(path)
             .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
-        let entry = Entry::new(path, kind, None)
+        let entry = Entry::new(path, kind, None, None)
             .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
         Ok((id, entry))
     }
@@ -216,13 +225,20 @@ impl api::GuestLookup for LinkLookup {
         }
     }
 
-    fn execute_stat(&self, entry: u64, request: ah_vfs_storage::StatRequest) -> api::Result<Entry> {
+    fn execute_stat(&self, entry: u64, request: vfs_contract::StatRequest) -> api::Result<Entry> {
+        if entry == 5 && request.path().as_str() == "device" {
+            let kind = "probe:device"
+                .parse()
+                .map_err(|_| self.failure(Failure::InvalidBinding))?;
+            return Entry::new(request.path().clone(), kind, None, None)
+                .map_err(|_| self.failure(Failure::InvalidBinding));
+        }
         if entry != 1 || !request.path().is_root() {
             return Err(self.failure(Failure::InvalidBinding));
         }
-        Entry::new(StoragePath::root(), EntryType::Directory, None).map_err(|_| {
+        Entry::new(StoragePath::root(), StorageKind::directory(), None, None).map_err(|_| {
             self.failure(Failure::Contract(
-                ah_vfs_storage::ContractViolation::InvalidEntry,
+                vfs_contract::ContractViolation::InvalidEntry,
             ))
         })
     }

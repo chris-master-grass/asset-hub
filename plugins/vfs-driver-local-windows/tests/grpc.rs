@@ -4,7 +4,7 @@ use ah_vfs::application::driver_error::LifecycleFailure;
 use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::operand::{RenameOperand, WriteOperand};
 use ah_vfs::resolve::path::RootedPath;
-use ah_vfs_storage::{
+use vfs_contract::{
     BackendFailure, Failure, MutationOutcome, Operation, Publication, Rejection, RenameMode,
     WriteMode,
 };
@@ -12,12 +12,12 @@ mod common;
 use ah_vfs::application::driver_catalog::DriverCatalog;
 use ah_vfs::application::dto::*;
 use ah_vfs::application::port::*;
-use ah_vfs_storage::StoragePath;
 use std::{
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
     sync::Arc,
 };
+use vfs_contract::StoragePath;
 use vfs_plugin_grpc::GrpcTransport;
 use vfs_plugin_host::PluginDriver;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -112,7 +112,7 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     std::fs::write(&existing, b"original")?;
     for publication in [Publication::Staged, Publication::Atomic] {
         let replace = WriteOperand::new(
-            StoragePath::parse("existing")?.to_rooted_expr(),
+            StoragePath::try_from("existing")?.to_rooted_expr(),
             WriteMode::CreateOrReplace,
             publication,
         );
@@ -136,8 +136,8 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     let source = root.path().join("source");
     std::fs::write(&source, b"source")?;
     let rename = RenameOperand::new(
-        StoragePath::parse("source")?.to_rooted_expr(),
-        StoragePath::parse("existing")?.to_rooted_expr(),
+        StoragePath::try_from("source")?.to_rooted_expr(),
+        StoragePath::try_from("existing")?.to_rooted_expr(),
         RenameMode::Replace,
     )?;
     let error = storage
@@ -153,9 +153,9 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     let mut writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                (StoragePath::parse("retained")?).to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                (StoragePath::try_from("retained")?).to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -169,8 +169,8 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     let mut reader = storage
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
-                StoragePath::parse("retained")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                StoragePath::try_from("retained")?.to_rooted_expr(),
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -211,9 +211,9 @@ async fn process_restart_rejects_old_resources_without_replaying_commit() -> Res
     let mut pending = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                (StoragePath::parse("uncertain")?).to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                (StoragePath::try_from("uncertain")?).to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )

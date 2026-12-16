@@ -12,7 +12,6 @@ use ah_vfs::resolve::{
     path::PathExpr,
     policy::{IntermediateSymlinks, SymlinkAction},
 };
-use ah_vfs_storage as d;
 use hyper_util::rt::TokioIo;
 use std::{error::Error, future::ready, io, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
@@ -21,6 +20,8 @@ use tonic::{
     Request, Streaming,
     transport::{Channel, Endpoint, Server},
 };
+use vfs_contract as d;
+use vfs_contract::StoragePathExt;
 use vfs_driver_memory::{Capacity, CapacityUnit, MemoryDriver, MemoryStorage};
 use vfs_plugin_grpc_server::dispatch::Dispatcher;
 use vfs_plugin_protocol as p;
@@ -71,12 +72,12 @@ impl Fixture {
         ]
         .map(|(name, target)| {
             Ok((
-                d::EntryName::parse(name)?,
+                d::EntryName::try_from(name)?,
                 d::LinkTarget::new(target.to_vec()),
             ))
         })
         .into_iter()
-        .collect::<Result<Vec<_>, d::NameError>>()?;
+        .collect::<Result<Vec<_>, d::EntryNameError>>()?;
         for hop in 0..21 {
             let target = if hop == 20 {
                 "docs".to_owned()
@@ -84,7 +85,7 @@ impl Fixture {
                 format!("step{}", hop + 1)
             };
             links.push((
-                d::EntryName::parse(&format!("step{hop}"))?,
+                d::EntryName::try_from(format!("step{hop}").as_str())?,
                 d::LinkTarget::new(target.into_bytes()),
             ));
         }
@@ -426,7 +427,7 @@ impl FormalSession {
     }
 
     async fn bound_slot(&mut self, path: &str, purpose: &str) -> TestResult<(u64, p::BoundSlot)> {
-        let path = d::StoragePath::parse(path.trim_start_matches('/'))?;
+        let path = d::StoragePath::try_from(path.trim_start_matches('/'))?;
         let p::Value::OpenedLookup(scope) = self
             .invoke(p::Operation::BeginLookup(p::LookupHandle {
                 handle: self.handle,
@@ -606,7 +607,7 @@ fn stat_at(path: &str, follow: bool, base: &str, links: IntermediateSymlinks) ->
     Ok(Call::Stat(
         StatOperand::new(PathExpr::parse(path)?, follow),
         LookupContext {
-            working_directory: d::StoragePath::parse(base)?,
+            working_directory: d::StoragePath::try_from(base)?,
             intermediate_symlinks: links,
         },
     ))
@@ -698,7 +699,7 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
         .call(Call::CreateDirectory(
             request,
             LookupContext {
-                working_directory: d::StoragePath::parse("docs/sub")?,
+                working_directory: d::StoragePath::try_from("docs/sub")?,
                 intermediate_symlinks: IntermediateSymlinks::Reject,
             },
         ))
@@ -714,8 +715,8 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
         formal
             .stat_entry(stat("/docs/sub/first", false))
             .await?
-            .entry_type(),
-        d::EntryType::Directory
+            .storage_kind(),
+        &d::StorageKind::directory()
     );
 
     let request = ah_vfs::resolve::operand::CreateDirectoryOperand::new(
@@ -749,11 +750,11 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
 
     let root = formal.stat_entry(stat("/../../", true)).await?;
     assert!(root.path().is_root());
-    assert_eq!(root.entry_type(), d::EntryType::Directory);
+    assert_eq!(root.storage_kind(), &d::StorageKind::directory());
     assert!(root.modified().is_some());
 
     let link = formal.stat_entry(stat("alias", false)).await?;
-    assert_eq!(link.entry_type(), d::EntryType::Symlink);
+    assert_eq!(link.storage_kind(), &d::StorageKind::symlink());
     assert_eq!(
         formal
             .stat_entry(stat("alias//./sub/..", true))
@@ -890,7 +891,7 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
         .read_file(
             ReadOperand::new(PathExpr::parse("../file")?, d::ReadRange::FULL),
             LookupContext {
-                working_directory: d::StoragePath::parse("docs/sub")?,
+                working_directory: d::StoragePath::try_from("docs/sub")?,
                 ..Default::default()
             },
         )
@@ -913,7 +914,7 @@ async fn formal_lookup_preserves_policy_instance_and_link_bytes() -> TestResult 
     )?;
 
     let mut invalid = p::encode_entry(&root)?;
-    invalid.kind = p::EntryKind::File.into();
+    invalid.kind = "core:file".into();
     assert!(p::decode_entry(invalid).is_err());
 
     stat_failure(
@@ -972,7 +973,7 @@ async fn formal_remove_and_rename_share_bindings_and_apply_the_destination_matri
     formal.begin("/docs/file", d::WriteMode::CreateNew).await?;
     formal.stage(b"original").await?;
     formal.commit().await?;
-    let base = d::StoragePath::parse("docs")?;
+    let base = d::StoragePath::try_from("docs")?;
     let rename = |source: &str, destination: &str, mode| -> TestResult<Call> {
         let request = ah_vfs::resolve::operand::RenameOperand::new(
             ah_vfs::resolve::path::PathExpr::parse(source)?,
@@ -1051,8 +1052,8 @@ async fn formal_remove_and_rename_share_bindings_and_apply_the_destination_matri
         formal
             .stat_entry(stat("/docs/source/child", false))
             .await?
-            .entry_type(),
-        d::EntryType::Directory
+            .storage_kind(),
+        &d::StorageKind::directory()
     );
     let reply = formal
         .call(rename("source", "/alias/empty/", RenameMode::Replace)?)
@@ -1062,8 +1063,8 @@ async fn formal_remove_and_rename_share_bindings_and_apply_the_destination_matri
         formal
             .stat_entry(stat("/docs/empty/child", false))
             .await?
-            .entry_type(),
-        d::EntryType::Directory
+            .storage_kind(),
+        &d::StorageKind::directory()
     );
     stat_failure(
         formal.call(stat("/docs/source", false)?).await?,
@@ -1297,10 +1298,7 @@ async fn staging_releases_resources_and_commit_revalidates_slot_and_parent() -> 
         formal.call(stat("file", true)?).await?,
         d::Failure::Rejected(d::Rejection::NotFound),
     )?;
-    assert_eq!(
-        first.commit().await?.entry_type(),
-        d::EntryType::file(Some(3))
-    );
+    assert_eq!(first.commit().await?.size(), Some(3));
     stat_failure(
         formal.call(stat("file/../", true)?).await?,
         d::Failure::Rejected(d::Rejection::NotDirectory),
@@ -1312,19 +1310,13 @@ async fn staging_releases_resources_and_commit_revalidates_slot_and_parent() -> 
     second.begin("file", d::WriteMode::CreateOrReplace).await?;
     second.stage(b"winner").await?;
     second.stage(b"!").await?;
-    assert_eq!(
-        second.commit().await?.entry_type(),
-        d::EntryType::file(Some(7))
-    );
+    assert_eq!(second.commit().await?.size(), Some(7));
     formal_failure(
         first.commit_reply().await?,
         d::Operation::Write,
         d::Failure::Rejected(d::Rejection::Conflict),
     )?;
-    assert_eq!(
-        formal.stat_entry(stat("file", true)).await?.entry_type(),
-        d::EntryType::file(Some(7))
-    );
+    assert_eq!(formal.stat_entry(stat("file", true)).await?.size(), Some(7));
     assert_eq!(formal.next_chunk(retained).await?, Some(b"old".to_vec()));
     assert_eq!(formal.next_chunk(retained).await?, None);
     let range = formal.read("/file", d::ReadRange::new(1, Some(3))?).await?;
@@ -1407,8 +1399,11 @@ async fn staging_releases_resources_and_commit_revalidates_slot_and_parent() -> 
         d::MutationOutcome::Unknown,
     )?;
     assert_eq!(
-        formal.stat_entry(stat("created", true)).await?.entry_type(),
-        d::EntryType::Directory
+        formal
+            .stat_entry(stat("created", true))
+            .await?
+            .storage_kind(),
+        &d::StorageKind::directory()
     );
     Ok(())
 }

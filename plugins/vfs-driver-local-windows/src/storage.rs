@@ -1,7 +1,7 @@
 //! Directory-handle based local storage, with staged complete-file writes.
 
 use ah_vfs::application::port::{DirectoryBindings, OperationLookup, Storage, StorageFuture};
-use ah_vfs_storage::{
+use vfs_contract::{
     BackendFailure, Capabilities, DirectoryCursor, DirectoryPage, Failure, Operation, Rejection,
     StorageError,
     adapter::{BoundListRequest, DirectorySelection},
@@ -48,6 +48,7 @@ async fn blocking<T: Send + 'static>(
 /// Directory handles exclude delete sharing to prevent namespace replacement.
 /// Streams retain their own file handles independently of this object.
 pub struct WindowsLocalStorage {
+    kinds: Arc<vfs_contract::StorageKindRegistry>,
     root: PathBuf,
     dir: Arc<Dir>,
     directory_bindings: Arc<DirectoryBindings<Dir>>,
@@ -56,6 +57,7 @@ pub struct WindowsLocalStorage {
 impl WindowsLocalStorage {
     pub(crate) async fn open(
         root: PathBuf,
+        kinds: Arc<vfs_contract::StorageKindRegistry>,
     ) -> Result<Self, ah_vfs::application::driver_error::LifecycleError> {
         use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
         let path = root.clone();
@@ -66,6 +68,7 @@ impl WindowsLocalStorage {
         .map_err(|source| LifecycleError::with_source(LifecycleFailure::Unavailable, source))?
         .map_err(|source| LifecycleError::with_source(LifecycleFailure::Backend, source))?;
         Ok(Self {
+            kinds,
             root,
             dir: Arc::new(dir),
             directory_bindings: Arc::new(DirectoryBindings::default()),
@@ -77,6 +80,9 @@ impl WindowsLocalStorage {
 }
 
 impl Storage for WindowsLocalStorage {
+    fn storage_kinds(&self) -> &vfs_contract::StorageKindRegistry {
+        &self.kinds
+    }
     fn chunk_size(&self) -> NonZeroUsize {
         NonZeroUsize::new(CHUNK_SIZE).unwrap_or(NonZeroUsize::MIN)
     }

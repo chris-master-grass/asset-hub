@@ -40,20 +40,11 @@ pub mod operand;
 pub mod path;
 #[path = "resolve_policy.rs"]
 pub mod policy;
+use vfs_contract::StoragePathExt;
 
 use crate::application::port::{
     BoundLink, EntrySlot, ObservedEntry, OperationLookup, Storage, StorageFileReader,
     StorageFileWriter, StorageFuture, checked_reader, checked_writer,
-};
-use ah_vfs_storage::{
-    AttributeAction, AttributeRequest, AttributeResult, CreateDirectoryRequest, ListRequest,
-    ReadLinkRequest, ReadRequest, RemoveRequest, RenameRequest, RequestPathError, StatRequest,
-    WriteRequest, adapter::DirectorySelection,
-};
-use ah_vfs_storage::{
-    ContractViolation, Entry, EntryName, EntryType, Failure, LinkTarget, MAX_PATH_BYTES,
-    MutationOutcome, NameError, Operation, Rejection, StorageError, StoragePath,
-    adapter::EntryExpectation,
 };
 use operand::{
     CreateDirectoryOperand, ListOperand, ReadOperand, RemoveOperand, RenameOperand, StatOperand,
@@ -66,6 +57,15 @@ use std::{
     future::{Future, ready},
     pin::pin,
     task::{Context, Poll, Waker},
+};
+use vfs_contract::{
+    AttributeAction, AttributeRequest, AttributeResult, CreateDirectoryRequest, ListRequest,
+    ReadLinkRequest, ReadRequest, RemoveRequest, RenameRequest, RequestPathError, StatRequest,
+    WriteRequest, adapter::DirectorySelection,
+};
+use vfs_contract::{
+    ContractViolation, Entry, EntryName, EntryNameError, Failure, LinkTarget, MAX_PATH_BYTES,
+    MutationOutcome, Operation, Rejection, StorageError, StoragePath, adapter::EntryExpectation,
 };
 
 /// A failure raised while resolving a VFS operand or returned by storage.
@@ -125,6 +125,7 @@ impl ResolveFailure {
 
 #[path = "resolve_operations.rs"]
 mod operations;
+pub(crate) use operations::checked_page;
 pub use operations::{LookupContext, StorageOperations};
 
 /// Resolve a link operand on the caller side and retain the operation scope.
@@ -136,7 +137,7 @@ pub async fn bind_link(
     let op = Operation::ReadLink;
     let (backend, entry) = resolve_existing(storage, op, operand, context).await?;
     ReadLinkRequest::new(entry.observed.entry().path().clone())
-        .check_target(entry.observed.entry().entry_type())
+        .check_target(entry.observed.entry().storage_kind())
         .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
     backend.verify().await?;
     let slot = entry
@@ -186,19 +187,20 @@ async fn resolve_existing(
 }
 
 async fn start(
+    kinds: &vfs_contract::StorageKindRegistry,
     backend: &mut dyn OperationLookup,
     context: &LookupContext,
     relative: bool,
 ) -> Result<Vec<HostEntry>, StorageError> {
     let op = backend.operation();
     let root = backend.root().await?;
-    if !root.entry().path().is_root() || root.entry().entry_type() != EntryType::Directory {
+    if !root.entry().path().is_root() || !root.entry().is_directory() {
         return Err(lookup_error(
             op,
             Failure::Contract(ContractViolation::InvalidEntry),
         ));
     }
-    let mut lookup = HostLookup(backend);
+    let mut lookup = HostLookup { backend, kinds };
     let mut directories = vec![HostEntry {
         observed: root,
         slot: None,
@@ -215,7 +217,7 @@ async fn start(
                 .join(&name)
                 .map_err(|_| lookup_error(op, Failure::Rejected(Rejection::PathTooLong)))?;
             let directory = lookup.observe_child(parent, address, &name).await?;
-            if directory.observed.entry().entry_type() != EntryType::Directory {
+            if !directory.observed.entry().is_directory() {
                 return Err(lookup_error(op, Failure::Rejected(Rejection::NotDirectory)));
             }
             directories.push(directory);
@@ -246,13 +248,21 @@ async fn resolve_one(
 ) -> Result<(Box<dyn OperationLookup>, Resolution<HostEntry>), StorageError> {
     let mut backend = begin(storage, op).await?;
     let directories = start(
+        storage.storage_kinds(),
         backend.as_mut(),
         &context,
         lookup.path().start() == LookupStart::BaseDirectory,
     )
     .await?;
     let resolution = Resolver::new(op, context.intermediate_symlinks)
-        .walk_async(&mut HostLookup(backend.as_mut()), lookup, directories)
+        .walk_async(
+            &mut HostLookup {
+                backend: backend.as_mut(),
+                kinds: storage.storage_kinds(),
+            },
+            lookup,
+            directories,
+        )
         .await?;
     Ok((backend, resolution))
 }
@@ -287,7 +297,7 @@ pub(crate) async fn read(
     let entry = resolved.require_entry(op)?;
     let request = ReadRequest::new(entry.observed.entry().path().clone(), operand.range());
     request
-        .check_target(entry.observed.entry().entry_type())
+        .check_target(entry.observed.entry().storage_kind())
         .map_err(|reason| lookup_error(op, Failure::Rejected(reason)))?;
     let reader = backend
         .execute_read(entry.require_slot(op)?, request)
@@ -336,7 +346,7 @@ pub(crate) async fn write(
     let request = WriteRequest::new(address.clone(), operand.mode(), operand.publication())
         .map_err(|cause| invalid_request_path(op, cause))?;
     request
-        .check_target(slot.entry.map(|entry| entry.entry().entry_type()))
+        .check_target(slot.entry.map(|entry| entry.entry().storage_kind()))
         .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
     let writer = backend.execute_write(slot, request).await?;
     Ok(checked_writer(writer, address.clone()))
@@ -364,7 +374,7 @@ pub(crate) async fn remove(
     let request = RemoveRequest::new(observed.path().clone(), operand.kind())
         .map_err(|cause| invalid_request_path(op, cause))?;
     request
-        .check_target(observed.entry_type())
+        .check_target(observed.storage_kind())
         .map_err(|reason| ResolveFailure::from(reason).without_effects(op))?;
     backend
         .execute_remove(entry.require_slot(op)?, request)
@@ -386,16 +396,25 @@ pub(crate) async fn rename(
     let relative = [source, destination]
         .iter()
         .any(|lookup| lookup.path().start() == LookupStart::BaseDirectory);
-    let directories = start(backend.as_mut(), &context, relative).await?;
+    let directories = start(
+        storage.storage_kinds(),
+        backend.as_mut(),
+        &context,
+        relative,
+    )
+    .await?;
     let mut resolver = Resolver::new(op, context.intermediate_symlinks);
-    let mut port = HostLookup(backend.as_mut());
+    let mut port = HostLookup {
+        backend: backend.as_mut(),
+        kinds: storage.storage_kinds(),
+    };
     let selected = resolver
         .walk_async(&mut port, source, directories.clone())
         .await?
         .require_entry(op)?;
     let entry = selected.observed.entry();
     source
-        .check_existing_target(entry.path(), entry.entry_type())
+        .check_existing_target(entry.path(), entry.storage_kind())
         .map_err(|reason| reason.without_effects(op))?;
     let (parent, name) = resolver
         .parent_async(&mut port, destination, directories)
@@ -418,10 +437,9 @@ pub(crate) async fn rename(
     };
     match &observed {
         Some(target) => {
-            destination.check_existing_target(&address, target.observed.entry().entry_type())
+            destination.check_existing_target(&address, target.observed.entry().storage_kind())
         }
-        None => destination
-            .check_missing_target_shape(&address, entry.entry_type() == EntryType::Directory),
+        None => destination.check_missing_target_shape(&address, entry.is_directory()),
     }
     .map_err(|reason| reason.without_effects(op))?;
     let Some(request) = request else {
@@ -435,12 +453,19 @@ pub(crate) async fn rename(
     };
     let expected = EntryExpectation::for_rename(
         address,
-        entry.entry_type(),
+        entry.storage_kind(),
         storage.capabilities().mutation_binding(),
     );
     let result = backend
         .execute_rename(selected.require_slot(op)?, destination_slot, request)
         .await?;
+    if !storage.storage_kinds().contains(result.storage_kind()) {
+        return Err(StorageError::after_dispatch(
+            op,
+            Failure::Contract(ContractViolation::InvalidEntry),
+            None,
+        ));
+    }
     expected.validate(&result)?;
     Ok(result)
 }
@@ -458,7 +483,7 @@ pub(crate) async fn select_directory(
     let entry = resolved.require_entry(op)?;
     let observed = entry.observed.entry();
     lookup
-        .check_existing_target(observed.path(), observed.entry_type())
+        .check_existing_target(observed.path(), observed.storage_kind())
         .map_err(|reason| reason.without_effects(op))?;
     let request = ListRequest::new(observed.path().clone(), operand.size());
     let selection = backend
@@ -535,7 +560,10 @@ impl BoundLink for ResolvedLink {
     }
 }
 
-struct HostLookup<'a>(&'a mut dyn OperationLookup);
+struct HostLookup<'a> {
+    backend: &'a mut dyn OperationLookup,
+    kinds: &'a vfs_contract::StorageKindRegistry,
+}
 
 impl LookupPort for HostLookup<'_> {
     type Binding = HostEntry;
@@ -550,10 +578,12 @@ impl LookupPort for HostLookup<'_> {
         address: StoragePath,
         name: &EntryName,
     ) -> Result<HostEntry, StorageError> {
-        let observed = self.0.observe(&parent.observed, name).await?;
-        if observed.entry().path() != &address {
+        let observed = self.backend.observe(&parent.observed, name).await?;
+        if observed.entry().path() != &address
+            || !self.kinds.contains(observed.entry().storage_kind())
+        {
             return Err(lookup_error(
-                self.0.operation(),
+                self.backend.operation(),
                 Failure::Contract(ContractViolation::InvalidEntry),
             ));
         }
@@ -567,7 +597,7 @@ impl LookupPort for HostLookup<'_> {
     }
 
     async fn read_bound_link(&self, entry: &HostEntry) -> Result<LinkTarget, StorageError> {
-        self.0.read_link(&entry.observed).await
+        self.backend.read_link(&entry.observed).await
     }
 
     async fn create_child(
@@ -576,7 +606,7 @@ impl LookupPort for HostLookup<'_> {
         address: StoragePath,
         name: &EntryName,
     ) -> Result<HostEntry, StorageError> {
-        let op = self.0.operation();
+        let op = self.backend.operation();
         let request = CreateDirectoryRequest::new(address.clone())
             .map_err(|cause| invalid_request_path(op, cause))?;
         let slot = EntrySlot {
@@ -584,7 +614,7 @@ impl LookupPort for HostLookup<'_> {
             name,
             entry: None,
         };
-        let observed = self.0.execute_create_directory(slot, request).await?;
+        let observed = self.backend.execute_create_directory(slot, request).await?;
         EntryExpectation::for_directory(address).validate(observed.entry())?;
         Ok(HostEntry {
             observed,
@@ -596,7 +626,7 @@ impl LookupPort for HostLookup<'_> {
     }
 
     async fn verify_observations(&self) -> Result<(), StorageError> {
-        self.0.verify().await
+        self.backend.verify().await
     }
 }
 
@@ -650,8 +680,8 @@ pub const MAX_SYMLINK_EXPANSIONS: u8 = 40;
 /// ```
 /// use ah_vfs::resolve::prepare_link_target;
 /// use ah_vfs::resolve::path::{LookupStart, PathComponent, PathExpr};
-/// use ah_vfs_storage::{LinkTarget, Rejection, StoragePath};
-/// let parent = StoragePath::parse("work")?;
+/// use vfs_contract::{LinkTarget, Rejection, StoragePath};
+/// let parent = StoragePath::try_from("work")?;
 /// let suffix = PathExpr::parse("../file")?;
 /// let link = LinkTarget::new(b"../a/".to_vec());
 /// let target = prepare_link_target(&link, &parent, suffix.components())?;
@@ -672,7 +702,7 @@ pub fn prepare_link_target(
     let unrepresentable = ResolveFailure::UnrepresentableLinkTarget;
     let text = std::str::from_utf8(link.as_bytes()).map_err(|_| unrepresentable)?;
     let target = PathExpr::parse(text).map_err(|error| match error {
-        PathExprError::TooLong | PathExprError::InvalidName(NameError::TooLong) => too_long,
+        PathExprError::TooLong | PathExprError::InvalidName(EntryNameError::TooLong) => too_long,
         _ => unrepresentable,
     })?;
 
@@ -851,7 +881,7 @@ impl Resolver {
             // absent-target policy. A recursive request requires a directory.
             if self.created_directories == 0 || lookup.final_symlink() != SymlinkAction::Preserve {
                 lookup
-                    .check_existing_target(entry.path(), entry.entry_type())
+                    .check_existing_target(entry.path(), entry.storage_kind())
                     .map_err(|reason| self.reject(reason))?;
             }
             backend.verify_observations().await?;
@@ -977,7 +1007,7 @@ impl Resolver {
                             }
                             result => result?,
                         };
-                    if P::entry(&selected).entry_type() == EntryType::Symlink {
+                    if P::entry(&selected).is_symlink() {
                         let pending: Vec<_> = remaining.iter().chain(suffix).cloned().collect();
                         if self
                             .links
@@ -998,13 +1028,13 @@ impl Resolver {
                             ))
                             .await?
                             .require_entry(self.operation)?;
-                            if P::entry(&selected).entry_type() == EntryType::Directory {
+                            if P::entry(&selected).is_directory() {
                                 // The expanded walk already left this directory on the stack.
                                 continue;
                             }
                         }
                     }
-                    if P::entry(&selected).entry_type() == EntryType::Directory {
+                    if P::entry(&selected).is_directory() {
                         directories.push(selected);
                     } else if remaining.is_empty() && suffix.is_empty() {
                         terminal = Some(selected);
@@ -1018,7 +1048,7 @@ impl Resolver {
             .or_else(|| directories.last().cloned())
             .ok_or_else(|| self.failure(Failure::InvalidBinding))?;
         expression
-            .check_directory_requirement(P::entry(&selected).entry_type() == EntryType::Directory)
+            .check_directory_requirement(P::entry(&selected).is_directory())
             .map_err(|reason| self.reject(reason))?;
         Ok(Resolution::Existing(selected))
     }

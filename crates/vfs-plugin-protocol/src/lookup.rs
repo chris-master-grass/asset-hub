@@ -1,5 +1,5 @@
 use crate::bound::ExecutionError as LookupValueError;
-use ah_vfs_storage::{Publication, WriteMode};
+use vfs_contract::{Publication, WriteMode};
 
 pub(crate) fn decode_write_policy(
     mode: i32,
@@ -18,23 +18,19 @@ pub(crate) fn decode_write_policy(
     Ok((mode, publication))
 }
 
-pub(crate) fn decode_remove_kind(
-    kind: i32,
-) -> Result<ah_vfs_storage::RemoveKind, LookupValueError> {
+pub(crate) fn decode_remove_kind(kind: i32) -> Result<vfs_contract::RemoveKind, LookupValueError> {
     let kind = match super::remove::Kind::try_from(kind) {
-        Ok(super::remove::Kind::NonDirectory) => ah_vfs_storage::RemoveKind::NonDirectory,
-        Ok(super::remove::Kind::EmptyDirectory) => ah_vfs_storage::RemoveKind::EmptyDirectory,
+        Ok(super::remove::Kind::NonDirectory) => vfs_contract::RemoveKind::NonDirectory,
+        Ok(super::remove::Kind::EmptyDirectory) => vfs_contract::RemoveKind::EmptyDirectory,
         _ => return Err(LookupValueError::Policy),
     };
     Ok(kind)
 }
 
-pub(crate) fn decode_rename_mode(
-    mode: i32,
-) -> Result<ah_vfs_storage::RenameMode, LookupValueError> {
+pub(crate) fn decode_rename_mode(mode: i32) -> Result<vfs_contract::RenameMode, LookupValueError> {
     let mode = match super::rename::Mode::try_from(mode) {
-        Ok(super::rename::Mode::NoReplace) => ah_vfs_storage::RenameMode::NoReplace,
-        Ok(super::rename::Mode::Replace) => ah_vfs_storage::RenameMode::Replace,
+        Ok(super::rename::Mode::NoReplace) => vfs_contract::RenameMode::NoReplace,
+        Ok(super::rename::Mode::Replace) => vfs_contract::RenameMode::Replace,
         _ => return Err(LookupValueError::Policy),
     };
     Ok(mode)
@@ -42,11 +38,11 @@ pub(crate) fn decode_rename_mode(
 
 /// Encode the opaque link bytes without a second allocation.
 pub fn encode_link_target(
-    target: ah_vfs_storage::LinkTarget,
-) -> Result<super::Reply, ah_vfs_storage::Rejection> {
+    target: vfs_contract::LinkTarget,
+) -> Result<super::Reply, vfs_contract::Rejection> {
     let data = target.into_bytes();
     if data.len() > super::MAX_DATA_BYTES {
-        return Err(ah_vfs_storage::Rejection::LimitExceeded);
+        return Err(vfs_contract::Rejection::LimitExceeded);
     }
     Ok(super::Reply {
         result: Some(super::Value::Bytes(super::Empty {})),

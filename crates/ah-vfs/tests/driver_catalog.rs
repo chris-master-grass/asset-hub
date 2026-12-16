@@ -25,8 +25,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct TestStorage;
 
 impl Storage for TestStorage {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
-        ah_vfs_storage::Capabilities::default()
+    fn capabilities(&self) -> vfs_contract::Capabilities {
+        vfs_contract::Capabilities::default()
     }
 
     fn chunk_size(&self) -> NonZeroUsize {
@@ -68,9 +68,26 @@ fn driver(
     policy: ChildMountPolicy,
     fail: bool,
 ) -> Result<Arc<TestDriver>, Box<dyn std::error::Error>> {
+    driver_with_kinds(
+        key,
+        name,
+        policy,
+        fail,
+        vfs_contract::StorageKindRegistry::builder().build()?,
+    )
+}
+
+fn driver_with_kinds(
+    key: &str,
+    name: &str,
+    policy: ChildMountPolicy,
+    fail: bool,
+    kinds: vfs_contract::StorageKindRegistry,
+) -> Result<Arc<TestDriver>, Box<dyn std::error::Error>> {
     Ok(Arc::new(TestDriver {
         info: DriverInfo::builder()
-            .capabilities(ah_vfs_storage::Capabilities::default())
+            .storage_kinds(kinds)
+            .capabilities(vfs_contract::Capabilities::default())
             .key(DriverKey::parse(key)?)
             .name(name.into())
             .version(semver::Version::new(0, 1, 0))
@@ -291,5 +308,28 @@ fn mount_table_uses_driver_owned_declarations() -> TestResult {
         reference.instance_id().clone(),
         Default::default(),
     )))??;
+    Ok(())
+}
+
+#[test]
+fn catalog_rejects_duplicate_custom_roots_and_releases_them_on_removal() -> TestResult {
+    use vfs_contract::{StorageKind, StorageKindRegistry, StorageKindRegistryError};
+    let kind = StorageKind::try_from("db:connection")?;
+    let make = |key: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let mut kinds = StorageKindRegistry::builder();
+        kinds.register(kind.clone());
+        driver_with_kinds(key, key, ChildMountPolicy::Allow, false, kinds.build()?)
+    };
+    let mut catalog = DriverCatalog::new();
+    common::register(&mut catalog, make("one")?)?;
+    let snapshot = catalog.storage_kinds().clone();
+    assert!(snapshot.contains(&kind));
+    assert!(matches!(common::register(&mut catalog, make("two")?),
+        Err(DriverCatalogError::StorageKinds(StorageKindRegistryError::Duplicate(id))) if id == kind));
+    assert!(catalog.get(&DriverKey::parse("two")?).is_none());
+    catalog.unregister(&DriverKey::parse("one")?)?;
+    assert!(!catalog.storage_kinds().contains(&kind));
+    assert!(snapshot.contains(&kind));
+    common::register(&mut catalog, make("two")?)?;
     Ok(())
 }

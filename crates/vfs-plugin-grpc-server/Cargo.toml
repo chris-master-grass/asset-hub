@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 ah-vfs = { path = "../ah-vfs", version = "0.1.0" }
-ah-vfs-storage = { path = "../ah-vfs-storage", version = "0.1.0" }
+vfs-contract.workspace = true
 vfs-plugin-codec = { path = "../vfs-plugin-codec", version = "0.1.0" }
 vfs-plugin-protocol = { path = "../vfs-plugin-protocol", version = "0.1.0" }
 vfs-plugin-grpc-wire = { path = "../vfs-plugin-grpc-wire", version = "0.1.0" }

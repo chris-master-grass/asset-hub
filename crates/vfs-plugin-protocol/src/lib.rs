@@ -20,27 +20,31 @@
 //!   on encode and the host range on decode. Decode with checked epoch
 //!   arithmetic, then verify the original pair is recovered on encode to
 //!   catch platform precision loss. An unrepresentable present timestamp
-//!   fails entry conversion as [`ah_vfs_storage::ContractViolation::InvalidEntry`]. Omission
+//!   fails entry conversion as [`vfs_contract::ContractViolation::InvalidEntry`]. Omission
 //!   represents an absent timestamp. Never clamp, round or omit on failure.
 //! - **Numbers and presence.** Use declared fixed-width integers. For
 //!   `usize` and `NonZeroUsize`, check conversion in both directions and
 //!   validate nonzero, domain bounds and protocol limits separately. Preserve
 //!   absence independently of zero. For example, an absent read length means
 //!   through EOF, while an explicit zero means an empty range. Validate the
-//!   sum of offset and length with [`ah_vfs_storage::ReadRange::new`].
+//!   sum of offset and length with [`vfs_contract::ReadRange::new`].
+//! - **Physical kinds.** Each entry carries a case-sensitive storage kind.
+//!   Drivers advertise additional roots in `Description.storage_kinds`. Hosts
+//!   reject undeclared kinds. Logical entry subtypes are host-owned and never
+//!   replace physical identifiers on the wire.
 //! - **Tags and negotiation.** Unknown operations or required semantic tags
 //!   in a request fail before dispatch. A known operation that the executor
-//!   does not support is [`ah_vfs_storage::Rejection::Unsupported`]. Unknown tags in a
+//!   does not support is [`vfs_contract::Rejection::Unsupported`]. Unknown tags in a
 //!   response, including entry kinds, failures or mutation outcomes, are
 //!   invalid responses. Unknown, unspecified, duplicate or conflicting
-//!   storage capabilities are [`ah_vfs_storage::ContractViolation::InvalidDeclaration`].
+//!   storage capabilities are [`vfs_contract::ContractViolation::InvalidDeclaration`].
 //!   Ignore an unknown feature only when it is optional and independent of
 //!   known guarantees. On encode, fail if the negotiated schema cannot
 //!   represent a value. Rust discriminants and display strings are not tags.
-//! - **Addresses.** Decode canonical addresses with [`ah_vfs_storage::StoragePath::parse`].
-//!   The empty address denotes the backend root. Encode [`ah_vfs_storage::LinkTarget`] as opaque bytes.
-//! - **Errors.** A storage failure carries [`ah_vfs_storage::Operation`], the [`ah_vfs_storage::Failure`]
-//!   family and reason, and [`ah_vfs_storage::MutationOutcome`] as independent mandatory
+//! - **Addresses.** Decode canonical addresses with [`vfs_contract::StoragePath::try_from`].
+//!   The empty address denotes the backend root. Encode [`vfs_contract::LinkTarget`] as opaque bytes.
+//! - **Errors.** A storage failure carries [`vfs_contract::Operation`], the [`vfs_contract::Failure`]
+//!   family and reason, and [`vfs_contract::MutationOutcome`] as independent mandatory
 //!   fields. Check the operation against the correlated request. Reject
 //!   `Unknown` mutation outcome on a read-only operation. Preserve valid
 //!   outcomes explicitly and reconstruct without a remote diagnostic source.
@@ -50,13 +54,13 @@
 //!   response (for example `InvalidPage` or `InvalidAttributes`). Once a
 //!   mutation has been dispatched, an invalid reply leaves its effects
 //!   unknown unless independently established.
-//! - **Collections.** Decode a page with [`ah_vfs_storage::DirectoryPage::from_parts`]
-//!   against an independently established [`ah_vfs_storage::adapter::BoundListRequest`]. Validate the
+//! - **Collections.** Decode a page with [`vfs_contract::DirectoryPage::from_parts`]
+//!   against an independently established [`vfs_contract::adapter::BoundListRequest`]. Validate the
 //!   reported address, exact identity bytes, entries and explicit end or
 //!   continuation marker before deriving a cursor from the response.
 //!   An incoming continuation must refer to an independently verified
 //!   binding and is subject to authorization on every use. Construct an
-//!   [`ah_vfs_storage::XattrList`] with `XattrList::new` and the original request's byte
+//!   [`vfs_contract::XattrList`] with `XattrList::new` and the original request's byte
 //!   limit. Invalid order, duplicates and excessive sizes fail validation.
 //!   Sorting, deduplication or truncation would conceal an invalid reply.
 //! - **Allocation.** Bound the frame before buffering or decompression and
@@ -69,7 +73,7 @@
 //!   enforce its allocation budget.
 //!
 pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/assethub.vfs.v16.rs"));
+    include!(concat!(env!("OUT_DIR"), "/assethub.vfs.v17.rs"));
 }
 pub use wire::*;
 pub use wire::{reply::Result as Value, request::Operation, storage_call::Operation as StorageOp};
@@ -94,7 +98,7 @@ pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "
 /// JSON values at application/configuration boundaries, never a wire message.
 pub type JsonObject = std::collections::BTreeMap<String, serde_json::Value>;
 
-pub const PROTOCOL_MAJOR: u32 = 16;
+pub const PROTOCOL_MAJOR: u32 = 17;
 pub const PROTOCOL_MINOR: u32 = 0;
 pub const MAX_CONTROL_BYTES: usize = 1024 * 1024;
 pub const MAX_DATA_BYTES: usize = 8 * 1024 * 1024;
@@ -306,13 +310,14 @@ impl Operation {
 
 pub fn decode_entry_slot(
     slot: &EntrySlot,
-) -> Result<(ah_vfs_storage::EntryName, ah_vfs_storage::StoragePath), CodecError> {
+) -> Result<(vfs_contract::EntryName, vfs_contract::StoragePath), CodecError> {
     if slot.parent == 0 {
         return Err(CodecError::InvalidData);
     }
-    let name = ah_vfs_storage::EntryName::parse(&slot.name).map_err(|_| CodecError::InvalidData)?;
-    let path =
-        ah_vfs_storage::StoragePath::parse(&slot.path).map_err(|_| CodecError::InvalidData)?;
+    let name = vfs_contract::EntryName::try_from(slot.name.as_str())
+        .map_err(|_| CodecError::InvalidData)?;
+    let path = vfs_contract::StoragePath::try_from(slot.path.as_str())
+        .map_err(|_| CodecError::InvalidData)?;
     Ok((name, path))
 }
 
@@ -325,8 +330,8 @@ pub use failure::{
 };
 
 impl StorageOp {
-    pub fn storage_operation(&self) -> ah_vfs_storage::Operation {
-        use ah_vfs_storage::Operation as D;
+    pub fn storage_operation(&self) -> vfs_contract::Operation {
+        use vfs_contract::Operation as D;
         match self {
             Self::List(_) | Self::ResumeDirectory(_) => D::List,
             Self::GetPermissions(_) => D::GetPermissions,
@@ -341,8 +346,8 @@ impl StorageOp {
 pub use bound_call::Operation as BoundOp;
 
 impl BoundOp {
-    pub fn storage_operation(&self) -> ah_vfs_storage::Operation {
-        use ah_vfs_storage::Operation as D;
+    pub fn storage_operation(&self) -> vfs_contract::Operation {
+        use vfs_contract::Operation as D;
         match self {
             Self::Stat(_) => D::Stat,
             Self::Read(_) => D::Read,
@@ -356,8 +361,8 @@ impl BoundOp {
 }
 
 impl Operation {
-    pub fn storage_operation(&self) -> Option<ah_vfs_storage::Operation> {
-        use ah_vfs_storage::Operation as D;
+    pub fn storage_operation(&self) -> Option<vfs_contract::Operation> {
+        use vfs_contract::Operation as D;
         match self {
             Self::Storage(call) => call.operation.as_ref().map(StorageOp::storage_operation),
             Self::ReaderNext(_) => Some(D::Read),

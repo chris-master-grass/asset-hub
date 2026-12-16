@@ -1,9 +1,9 @@
 use ah_vfs::application::driver_error::{DriverError, InstanceConfigErrorKind};
 use ah_vfs::domain::InstanceId;
-use ah_vfs_storage::{
+use std::error::Error;
+use vfs_contract::{
     BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
 };
-use std::error::Error;
 use vfs_plugin_codec::{driver_error, failure};
 use vfs_plugin_protocol as p;
 
@@ -96,12 +96,12 @@ fn data_corruption_and_adapter_violations_remain_distinct_on_the_wire() -> Resul
 
 #[test]
 fn response_paths_keep_their_validation_cause_instead_of_becoming_request_errors() -> Result {
-    use ah_vfs_storage::PathError;
+    use vfs_contract::StoragePathError;
     let error = vfs_plugin_codec::decode_entry(
         Operation::Write,
         p::Entry {
             path: "../private-location".into(),
-            kind: p::EntryKind::File.into(),
+            kind: "core:file".into(),
             size: None,
             modified: None,
         },
@@ -115,7 +115,7 @@ fn response_paths_keep_their_validation_cause_instead_of_becoming_request_errors
     assert!(
         error
             .source()
-            .and_then(|e| e.downcast_ref::<PathError>())
+            .and_then(|e| e.downcast_ref::<StoragePathError>())
             .is_some()
     );
     assert!(!error.to_string().contains("private-location"));
@@ -124,7 +124,7 @@ fn response_paths_keep_their_validation_cause_instead_of_becoming_request_errors
         error.failure(),
         Failure::Contract(ContractViolation::InvalidEntry)
     );
-    assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unknown);
+    assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unknown);
     let violation = error
         .source()
         .and_then(|e| e.downcast_ref::<StorageError>())
@@ -136,7 +136,7 @@ fn response_paths_keep_their_validation_cause_instead_of_becoming_request_errors
     assert!(
         violation
             .source()
-            .and_then(|e| e.downcast_ref::<PathError>())
+            .and_then(|e| e.downcast_ref::<StoragePathError>())
             .is_some()
     );
     Ok(())
@@ -193,7 +193,7 @@ fn malformed_instance_failure_keeps_the_id_validation_cause() -> Result {
 
 #[test]
 fn dispatch_evidence_round_trips_independently_of_the_failure_cause() -> Result {
-    use ah_vfs_storage::MutationOutcome;
+    use vfs_contract::MutationOutcome;
     for operation in [
         Operation::Read,
         Operation::Write,
@@ -244,10 +244,7 @@ fn a_request_with_the_wrong_binding_has_a_caller_failure() -> Result {
     assert_eq!(wire.reason, "invalid-binding");
     let decoded = p::decode_storage_error(wire.clone())?;
     assert_eq!(decoded.failure(), Failure::InvalidBinding);
-    assert_eq!(
-        decoded.outcome(),
-        ah_vfs_storage::MutationOutcome::Unchanged
-    );
+    assert_eq!(decoded.outcome(), vfs_contract::MutationOutcome::Unchanged);
 
     wire.family = "contract".into();
     assert!(p::decode_storage_error(wire).is_err());

@@ -8,15 +8,15 @@ use ah_vfs::application::port::{
     EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader, StorageFileWriter,
     StorageFuture,
 };
-use ah_vfs_storage::adapter::{
-    BoundListRequest, DirectoryIdentity, DirectorySelection, RenameDestination,
-};
-use ah_vfs_storage::*;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry as MapEntry},
     sync::{Arc, MutexGuard},
     time::SystemTime,
 };
+use vfs_contract::adapter::{
+    BoundListRequest, DirectoryIdentity, DirectorySelection, RenameDestination,
+};
+use vfs_contract::*;
 
 type Nodes = BTreeMap<String, MemoryEntry>;
 
@@ -102,7 +102,7 @@ impl MemoryStorage {
                 more = true;
                 break;
             }
-            let path = StoragePath::parse(path)
+            let path = StoragePath::try_from(path)
                 .map_err(|cause| invalid(op, ContractViolation::InvalidEntry, cause))?;
             entries.push(metadata(path, entry, op)?);
         }
@@ -120,10 +120,12 @@ fn rename(
     let source_path = request.source();
     let destination_path = request.destination();
     let source = existing(nodes, source_path, op)?;
-    let destination = if let Some(entry) = nodes.get(destination_path.as_str()) {
-        let kind = entry.entry_type();
+    let target = nodes
+        .get(destination_path.as_str())
+        .map(MemoryEntry::storage_kind);
+    let destination = if let Some(kind) = &target {
         if !same_slot
-            && kind == EntryType::Directory
+            && kind == &StorageKind::directory()
             && nodes
                 .keys()
                 .any(|key| descendant(key, destination_path.as_str()))
@@ -136,7 +138,7 @@ fn rename(
         RenameDestination::Missing
     };
     request
-        .decide_destination(source.entry_type(), destination)
+        .decide_destination(&source.storage_kind(), destination)
         .map_err(|reason| rejected(op, reason))?;
     let result = metadata(destination_path.clone(), source, op)?;
     if same_slot {
@@ -147,7 +149,7 @@ fn rename(
     for (path, entry) in nodes.iter() {
         if path == source_path.as_str() || descendant(path, source_path.as_str()) {
             let suffix = &path[source_path.as_str().len()..];
-            let destination = StoragePath::parse(&format!("{destination_path}{suffix}"))
+            let destination = StoragePath::try_from(format!("{destination_path}{suffix}").as_str())
                 .map_err(|cause| super::path_error(op, cause))?;
             moved.push((path.clone(), destination.as_str().to_owned(), entry.clone()));
         }
@@ -410,7 +412,7 @@ impl OperationLookup for MemoryLookup {
             let nodes = self.shared.lock(op)?;
             self.verify_observations(&nodes)?;
             request
-                .check_target(link.entry().entry_type())
+                .check_target(link.entry().storage_kind())
                 .map_err(|reason| rejected(op, reason))?;
             match self.data(link)? {
                 EntryData::Link(target) => Ok(target.as_ref().clone()),
@@ -447,7 +449,7 @@ impl OperationLookup for MemoryLookup {
                 .entry
                 .ok_or_else(|| super::error(op, Failure::InvalidBinding))?;
             request
-                .check_target(observed.entry().entry_type())
+                .check_target(observed.entry().storage_kind())
                 .map_err(|reason| rejected(op, reason))?;
             let EntryData::File(blob) = self.data(observed)? else {
                 return Err(rejected(op, Rejection::NotRegularFile));
@@ -471,7 +473,7 @@ impl OperationLookup for MemoryLookup {
             self.verify_observations(&nodes)?;
             self.verify_absence(&nodes, slot, request.path())?;
             request
-                .check_target(slot.entry.map(|entry| entry.entry().entry_type()))
+                .check_target(slot.entry.map(|entry| entry.entry().storage_kind()))
                 .map_err(|reason| rejected(op, reason))?;
             let EntryData::Dir(parent) = self.data(slot.parent)? else {
                 return Err(super::error(op, Failure::InvalidBinding));
@@ -502,8 +504,12 @@ impl OperationLookup for MemoryLookup {
             self.validate_slot(op, slot, path)?;
             let mut nodes = self.shared.lock(op)?;
             self.verify_observations(&nodes)?;
-            let admission =
-                request.check_target(nodes.get(path.as_str()).map(MemoryEntry::entry_type));
+            let admission = request.check_target(
+                nodes
+                    .get(path.as_str())
+                    .map(MemoryEntry::storage_kind)
+                    .as_ref(),
+            );
             self.missing.remove(path);
             admission.map_err(|reason| rejected(op, reason))?;
             let node = MemoryEntry::dir();
@@ -528,7 +534,7 @@ impl OperationLookup for MemoryLookup {
                 .entry
                 .ok_or_else(|| super::error(op, Failure::InvalidBinding))?;
             request
-                .check_target(entry.entry().entry_type())
+                .check_target(entry.entry().storage_kind())
                 .map_err(|reason| rejected(op, reason))?;
             if request.kind() == RemoveKind::EmptyDirectory
                 && nodes

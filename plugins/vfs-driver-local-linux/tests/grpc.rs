@@ -6,19 +6,19 @@ use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::operand::{ListOperand, ListOperandTarget};
 use ah_vfs::resolve::path::{PathExpr, RootedPath};
 use ah_vfs::resolve::policy::IntermediateSymlinks;
-use ah_vfs_storage::{
+use vfs_contract::{
     BackendFailure, Failure, MutationOutcome, Operation, ReadLinkRequest, Rejection,
 };
 mod common;
 use ah_vfs::application::driver_catalog::DriverCatalog;
 use ah_vfs::application::dto::*;
 use ah_vfs::application::port::*;
-use ah_vfs_storage::StoragePath;
 use std::{
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
     sync::Arc,
 };
+use vfs_contract::StoragePath;
 use vfs_plugin_grpc::GrpcTransport;
 use vfs_plugin_host::PluginDriver;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -84,9 +84,9 @@ async fn slot_conflict_preserves_the_generation_and_disconnect_invalidates_it() 
     let mut writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                StoragePath::parse("occupied")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                StoragePath::try_from("occupied")?.to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -141,9 +141,9 @@ async fn bound_link_rechecks_the_original_slot_over_grpc() -> Result {
     let operand = PathExpr::parse("/link")?;
     let old =
         ah_vfs::resolve::bind_link(storage.as_ref(), operand.clone(), Default::default()).await?;
-    let request = ReadLinkRequest::new(StoragePath::parse("link")?);
+    let request = ReadLinkRequest::new(StoragePath::try_from("link")?);
     assert_eq!(old.read(request.clone()).await?.as_bytes(), b"before");
-    let wrong = ReadLinkRequest::new(StoragePath::parse("other")?);
+    let wrong = ReadLinkRequest::new(StoragePath::try_from("other")?);
     let error = old
         .read(wrong.clone())
         .await
@@ -154,7 +154,7 @@ async fn bound_link_rechecks_the_original_slot_over_grpc() -> Result {
 
     let mut lookup = storage.begin_lookup(Operation::ReadLink).await?;
     let parent = lookup.root().await?;
-    let name = ah_vfs_storage::EntryName::parse("link")?;
+    let name = vfs_contract::EntryName::try_from("link")?;
     let link = lookup.observe(&parent, &name).await?;
     let error = lookup
         .execute_read_link(&parent, &name, &link, wrong)
@@ -243,11 +243,11 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     .await?;
     let root = tempfile::tempdir()?;
     let storage = storage(driver.as_ref(), root.path(), records.clone()).await?;
-    use ah_vfs_storage::PageSize;
+    use vfs_contract::PageSize;
     std::fs::create_dir_all(root.path().join("docs/a"))?;
     std::fs::create_dir(root.path().join("docs/b"))?;
     let list = ListOperand::new(
-        ListOperandTarget::Path(StoragePath::parse("docs")?.to_rooted_expr()),
+        ListOperandTarget::Path(StoragePath::try_from("docs")?.to_rooted_expr()),
         PageSize::new(1)?,
     );
     let page = storage.list_entries(&list, Default::default()).await?;
@@ -269,11 +269,11 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
             .entries()
             .is_empty()
     );
-    use ah_vfs_storage::{
+    use std::num::NonZeroUsize;
+    use vfs_contract::{
         AttributeAction as A, AttributeResult as R, Permissions, Rejection, XattrName,
         XattrWriteMode,
     };
-    use std::num::NonZeroUsize;
     std::fs::write(root.path().join("docs/attributes"), b"test")?;
     std::os::unix::fs::symlink("/docs", root.path().join("alias"))?;
     assert!(storage.capabilities().permissions().can_read());
@@ -282,7 +282,7 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
             storage.as_ref(),
             PathExpr::parse("../alias/attributes")?,
             LookupContext {
-                working_directory: StoragePath::parse("docs")?,
+                working_directory: StoragePath::try_from("docs")?,
                 intermediate_symlinks: IntermediateSymlinks::FollowWithinInstance,
             },
             action,
@@ -315,9 +315,9 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     let mut writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                (StoragePath::parse("retained")?).to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                (StoragePath::try_from("retained")?).to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -331,8 +331,8 @@ async fn native_process_passes_shared_storage_contracts_over_grpc() -> Result {
     let mut reader = storage
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
-                StoragePath::parse("retained")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                StoragePath::try_from("retained")?.to_rooted_expr(),
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -373,9 +373,9 @@ async fn process_restart_rejects_old_resources_without_replaying_commit() -> Res
     let mut pending = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                (StoragePath::parse("uncertain")?).to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                (StoragePath::try_from("uncertain")?).to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -425,5 +425,33 @@ async fn process_restart_rejects_old_resources_without_replaying_commit() -> Res
             .len(),
         1
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unix_socket_preserves_driver_kind_across_grpc_lookup_and_listing() -> Result {
+    use ah_vfs::resolve::{operand::StatOperand, policy::SymlinkAction};
+    let process = Process::start("127.0.0.1:0")?;
+    let driver = process.driver().await?;
+    let mut catalog = DriverCatalog::new();
+    catalog.register(driver.clone(), Default::default()).await?;
+    let root = tempfile::tempdir()?;
+    let _socket = std::os::unix::net::UnixListener::bind(root.path().join("socket"))?;
+    let storage = storage(driver.as_ref(), root.path(), common::pool().await?).await?;
+    let entry = storage
+        .stat_entry(
+            StatOperand::new(PathExpr::parse("socket")?, SymlinkAction::Preserve),
+            Default::default(),
+        )
+        .await?;
+    assert_eq!(entry.storage_kind().as_str(), "linux:socket");
+    assert!(catalog.storage_kinds().contains(entry.storage_kind()));
+    assert_eq!(entry.size(), None);
+    let query = ListOperand::new(
+        ListOperandTarget::Path(PathExpr::parse("/")?),
+        Default::default(),
+    );
+    let page = storage.list_entries(&query, Default::default()).await?;
+    assert_eq!(page.entries(), &[entry]);
     Ok(())
 }

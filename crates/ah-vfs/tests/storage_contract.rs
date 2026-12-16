@@ -2,7 +2,7 @@ use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
 use ah_vfs::application::mount_runtime::MountRuntime;
 use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::path::RootedPath;
-use ah_vfs_storage::{
+use vfs_contract::{
     BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageError,
 };
 mod common;
@@ -20,14 +20,6 @@ use ah_vfs::application::service::{EntryService, MountService};
 use ah_vfs::domain::namespace::{ChildMountPolicy, VirtualPath};
 use ah_vfs::domain::{DriverInstance, DriverKey, InstanceId};
 use ah_vfs::infrastructure::mount_repository::SqliteMountRepository;
-use ah_vfs_storage::{
-    AttributeAction, AttributeRequest, AttributeResult, Entry, EntryName, EntryType, LinkTarget,
-    Permissions, StoragePath, XattrName,
-};
-use ah_vfs_storage::{
-    AttributeSupport, Capabilities, MutationBinding, Publication, ReadRange, ReadSupport,
-    WriteMode, WriteSupport,
-};
 use std::{
     error::Error,
     io,
@@ -36,6 +28,14 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+};
+use vfs_contract::{
+    AttributeAction, AttributeRequest, AttributeResult, Entry, EntryName, LinkTarget, Permissions,
+    StorageKind, StoragePath, XattrName,
+};
+use vfs_contract::{
+    AttributeSupport, Capabilities, MutationBinding, Publication, ReadRange, ReadSupport,
+    WriteMode, WriteSupport,
 };
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -110,7 +110,7 @@ struct TestStorage {
     calls: Arc<AtomicUsize>,
 }
 impl Storage for TestStorage {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         self.capabilities
     }
 
@@ -217,9 +217,9 @@ fn request(atomic: bool) -> Result<WriteFileRequest, Box<dyn Error>> {
         path: VirtualPath::parse("/file")?,
         mode: WriteMode::CreateNew,
         publication: if atomic {
-            ah_vfs_storage::Publication::Atomic
+            vfs_contract::Publication::Atomic
         } else {
-            ah_vfs_storage::Publication::Staged
+            vfs_contract::Publication::Staged
         },
     })
 }
@@ -307,7 +307,7 @@ async fn unsupported_requests_are_rejected_before_backend_side_effects() -> Test
 #[tokio::test]
 async fn unsupported_entry_operations_take_precedence_over_an_offline_instance() -> TestResult {
     use ah_vfs::application::dto::{DirQuery, MoveEntryRequest, RemoveEntryRequest};
-    use ah_vfs_storage::{RemoveKind, RenameMode, RenameSupport};
+    use vfs_contract::{RemoveKind, RenameMode, RenameSupport};
 
     let caps = Capabilities::default().with_rename(RenameSupport::NoReplace);
     let (service, _) = fixture(caps, Some(LifecycleFailure::Unavailable)).await?;
@@ -371,7 +371,7 @@ async fn invalid_routed_suffix_is_rejected_before_backend_open_or_io() -> TestRe
     assert!(matches!(
         error,
         ah_vfs::application::error::EntryError::InvalidStorageAddress(
-            ah_vfs_storage::PathError::InvalidComponent(_)
+            vfs_contract::StoragePathError::InvalidComponent(_)
         )
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -437,8 +437,8 @@ impl Storage for PermissionStorage {
 struct PermissionLookup(LookupScope);
 
 impl PermissionLookup {
-    fn bind(&self, path: StoragePath, kind: EntryType) -> Result<ObservedEntry, StorageError> {
-        let entry = Entry::new(path, kind, None).map_err(|_| {
+    fn bind(&self, path: StoragePath, kind: StorageKind) -> Result<ObservedEntry, StorageError> {
+        let entry = Entry::new(path, kind, None, None).map_err(|_| {
             failure(
                 Operation::GetPermissions,
                 Failure::Contract(ContractViolation::InvalidEntry),
@@ -454,7 +454,7 @@ impl OperationLookup for PermissionLookup {
     }
 
     fn root(&mut self) -> StorageFuture<'_, ObservedEntry> {
-        Box::pin(async move { self.bind(StoragePath::root(), EntryType::Directory) })
+        Box::pin(async move { self.bind(StoragePath::root(), StorageKind::directory()) })
     }
 
     fn observe<'a>(
@@ -466,7 +466,7 @@ impl OperationLookup for PermissionLookup {
             let path = parent.entry().path().join(name).map_err(|_| {
                 failure(self.operation(), Failure::Rejected(Rejection::PathTooLong))
             })?;
-            self.bind(path, EntryType::file(None))
+            self.bind(path, StorageKind::file())
         })
     }
 
@@ -487,7 +487,7 @@ impl OperationLookup for PermissionLookup {
         &'a self,
         _: Option<ah_vfs::application::port::EntrySlot<'a>>,
         _: &'a ObservedEntry,
-        _: ah_vfs_storage::StatRequest,
+        _: vfs_contract::StatRequest,
     ) -> StorageFuture<'a, Entry> {
         Box::pin(async {
             Err(StorageError::without_effects(
@@ -623,14 +623,14 @@ async fn read_only_permissions_and_missing_base_operations_reject_mutation() -> 
         calls: Arc::new(AtomicUsize::new(0)),
     };
     assert!(
-        matches!(storage.create_dir(ah_vfs::resolve::operand::CreateDirectoryOperand::new(StoragePath::parse("dir")?.to_rooted_expr(), ah_vfs::resolve::operand::CreateDirectoryMode::Single), Default::default()).await, Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported))
+        matches!(storage.create_dir(ah_vfs::resolve::operand::CreateDirectoryOperand::new(StoragePath::try_from("dir")?.to_rooted_expr(), ah_vfs::resolve::operand::CreateDirectoryMode::Single), Default::default()).await, Err(error) if error.failure() == Failure::Rejected(Rejection::Unsupported))
     );
     Ok(())
 }
 
 struct MalformedStorage(Capabilities);
 impl Storage for MalformedStorage {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         self.0
     }
 
@@ -640,7 +640,7 @@ impl Storage for MalformedStorage {
     fn begin_lookup(&self, op: Operation) -> StorageFuture<'_, Box<dyn OperationLookup>> {
         Box::pin(async move {
             let mut lookup = common::TestLookup::new(op, 1);
-            let wrong = Entry::new(StoragePath::root(), EntryType::Directory, None)
+            let wrong = Entry::new(StoragePath::root(), StorageKind::directory(), None, None)
                 .map_err(|_| failure(op, Failure::Contract(ContractViolation::InvalidEntry)))?;
             lookup.response = Some(wrong.clone());
             lookup.write = Some(Box::new(move || Box::new(MalformedWriter(wrong.clone()))));
@@ -673,7 +673,7 @@ impl StorageFileReader for OverlongReader {
 #[tokio::test]
 async fn virtual_paths_do_not_mask_malformed_native_results() -> TestResult {
     use ah_vfs::application::dto::MoveEntryRequest;
-    use ah_vfs_storage::{MutationOutcome, RenameMode, RenameSupport};
+    use vfs_contract::{MutationOutcome, RenameMode, RenameSupport};
     let caps = Capabilities::default()
         .with_stat(true)
         .with_read(ReadSupport::Range)

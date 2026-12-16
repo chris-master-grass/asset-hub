@@ -6,9 +6,6 @@ use ah_vfs::resolve::StorageOperations;
 use ah_vfs::resolve::operand::{ListOperand, ListOperandTarget, RenameOperand};
 use ah_vfs::resolve::path::PathExpr;
 use ah_vfs::resolve::path::RootedPath;
-use ah_vfs_storage::Capabilities;
-use ah_vfs_storage::{BackendFailure, ContractViolation, Failure, Operation};
-use ah_vfs_storage::{Entry, EntryType, StoragePath};
 use std::{
     num::NonZeroUsize,
     sync::{
@@ -17,6 +14,9 @@ use std::{
     },
     time::{Duration, UNIX_EPOCH},
 };
+use vfs_contract::Capabilities;
+use vfs_contract::{BackendFailure, ContractViolation, Failure, Operation};
+use vfs_contract::{Entry, StorageKind, StoragePath};
 use vfs_plugin_host::{
     OpenFuture, OpenedStorage, PluginDriver, SessionTransport, Transport, TransportFuture, convert,
 };
@@ -24,6 +24,7 @@ use vfs_plugin_protocol::{self as p, Operation as Op, Value};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 enum Fault {
     Version,
+    Kinds(Vec<String>),
     Capabilities,
     Commit,
     Rename,
@@ -113,6 +114,10 @@ impl SessionTransport for Peer {
 
                         settings_schema: None,
                         instance_schema: None,
+                        storage_kinds: match &self.fault {
+                            Fault::Kinds(ids) => ids.clone(),
+                            _ => vec![],
+                        },
                         config_version: 1,
                     }
                     .into(),
@@ -154,7 +159,7 @@ impl SessionTransport for Peer {
                     root: Some(p::ObservedEntry {
                         id: 3,
                         entry: Some(p::Entry {
-                            kind: p::EntryKind::Dir.into(),
+                            kind: "core:directory".into(),
                             ..Default::default()
                         }),
                     }),
@@ -163,9 +168,9 @@ impl SessionTransport for Peer {
                     let operation = p::decode_lookup_purpose(&child.purpose)
                         .ok_or_else(convert::protocol_violation)?;
                     if operation == Operation::Write || child.name == "destination" {
-                        return Err(ah_vfs_storage::StorageError::without_effects(
+                        return Err(vfs_contract::StorageError::without_effects(
                             operation,
-                            Failure::Rejected(ah_vfs_storage::Rejection::NotFound),
+                            Failure::Rejected(vfs_contract::Rejection::NotFound),
                             None,
                         )
                         .into());
@@ -174,7 +179,11 @@ impl SessionTransport for Peer {
                         id: 4,
                         entry: Some(p::Entry {
                             path: child.name,
-                            kind: p::EntryKind::File.into(),
+                            kind: if matches!(self.fault, Fault::Kinds(_)) {
+                                "test:socket".into()
+                            } else {
+                                "core:file".into()
+                            },
                             ..Default::default()
                         }),
                     })
@@ -194,7 +203,7 @@ impl SessionTransport for Peer {
                         self.renames.fetch_add(1, Ordering::Relaxed);
                         Value::Entry(p::Entry {
                             path: "forged".into(),
-                            kind: p::EntryKind::Dir.into(),
+                            kind: "core:directory".into(),
                             ..Default::default()
                         })
                     }
@@ -250,7 +259,7 @@ async fn incompatible_versions_and_false_capabilities_are_rejected() -> Result {
 }
 #[tokio::test]
 async fn forged_rename_response_leaves_the_outcome_unknown_without_replay() -> Result {
-    use ah_vfs_storage::{MutationOutcome, RenameMode};
+    use vfs_contract::{MutationOutcome, RenameMode};
     let (driver, peer) = peer(Fault::Rename).await?;
     let storage = driver
         .open(OpenContext::new(
@@ -290,9 +299,9 @@ async fn malformed_commit_response_is_unknown_and_is_never_replayed() -> Result 
     let mut writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                StoragePath::try_from("file")?.to_rooted_expr(),
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -304,7 +313,7 @@ async fn malformed_commit_response_is_unknown_and_is_never_replayed() -> Result 
         Failure::Contract(ContractViolation::InvalidResponse)
     );
     assert_eq!(error.operation(), Operation::Write);
-    assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unknown);
+    assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unknown);
     assert_eq!(
         writer.commit().await.err().ok_or("terminal")?.failure(),
         Failure::Backend(BackendFailure::Closed)
@@ -324,8 +333,8 @@ async fn empty_non_eof_chunks_close_the_read_session() -> Result {
     let mut reader = storage
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
-                StoragePath::parse("file")?.to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                StoragePath::try_from("file")?.to_rooted_expr(),
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )
@@ -354,8 +363,9 @@ fn timestamps_and_unknown_error_codes_preserve_boundary_semantics() -> Result {
         UNIX_EPOCH + Duration::from_nanos(1),
     ] {
         let entry = Entry::new(
-            StoragePath::parse("file")?,
-            EntryType::file(Some(u64::MAX)),
+            StoragePath::try_from("file")?,
+            StorageKind::file(),
+            Some(u64::MAX),
             Some(time),
         )?;
         let encoded = convert::entry(Operation::Stat, entry)?;
@@ -368,7 +378,7 @@ fn timestamps_and_unknown_error_codes_preserve_boundary_semantics() -> Result {
         };
         let decoded = convert::decode_entry(Operation::Stat, entry)?;
         assert_eq!(decoded.modified(), Some(time));
-        assert_eq!(decoded.entry_type(), EntryType::file(Some(u64::MAX)));
+        assert_eq!(decoded.size(), Some(u64::MAX));
     }
     assert_eq!(
         convert::driver_error(p::Failure::new(p::FailureCode::Unspecified), None)
@@ -389,7 +399,7 @@ fn timestamps_and_unknown_error_codes_preserve_boundary_semantics() -> Result {
 
 #[tokio::test]
 async fn invalid_attribute_replies_are_distinct_from_backend_name_errors() -> Result {
-    use ah_vfs_storage::{AttributeAction, MutationOutcome};
+    use vfs_contract::{AttributeAction, MutationOutcome};
     let (driver, _) = peer(Fault::Attributes(vec![])).await?;
     let storage = driver
         .open(OpenContext::new(
@@ -415,15 +425,15 @@ async fn invalid_attribute_replies_are_distinct_from_backend_name_errors() -> Re
         std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<p::AttributeValueError>()),
         Some(p::AttributeValueError::Permissions(
-            ah_vfs_storage::PermissionsError::InvalidBits
+            vfs_contract::PermissionsError::InvalidBits
         ))
     ));
     assert_eq!(error.outcome(), MutationOutcome::Unchanged);
     assert_eq!(
         (caps.permissions(), caps.xattrs()),
         (
-            ah_vfs_storage::AttributeSupport::Read,
-            ah_vfs_storage::AttributeSupport::Read
+            vfs_contract::AttributeSupport::Read,
+            vfs_contract::AttributeSupport::Read
         )
     );
 
@@ -481,13 +491,13 @@ async fn remote_selection_must_match_the_observed_directory() -> Result {
         error.failure(),
         Failure::Contract(ContractViolation::InvalidPage)
     );
-    assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unchanged);
+    assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unchanged);
     Ok(())
 }
 
 #[tokio::test]
 async fn an_empty_remote_page_cannot_attest_its_own_directory() -> Result {
-    use ah_vfs_storage::ContractViolation;
+    use vfs_contract::ContractViolation;
     for wrong_address in [false, true] {
         let (driver, _) = peer(Fault::DirectoryPage { wrong_address }).await?;
         let storage = driver
@@ -509,6 +519,48 @@ async fn an_empty_remote_page_cannot_attest_its_own_directory() -> Result {
             error.failure(),
             Failure::Contract(ContractViolation::InvalidPage)
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn driver_declarations_bound_the_kinds_of_remote_observations() -> Result {
+    for ids in [
+        vec!["missing"],
+        vec!["core:file"],
+        vec!["db:connection", "db:connection"],
+    ] {
+        assert!(
+            peer(Fault::Kinds(ids.into_iter().map(String::from).collect()))
+                .await
+                .is_err()
+        );
+    }
+    for declared in [true, false] {
+        let kinds = if declared {
+            vec!["test:socket".into()]
+        } else {
+            vec!["test:other".into()]
+        };
+        let (driver, _) = peer(Fault::Kinds(kinds)).await?;
+        let storage = driver
+            .open(OpenContext::new(
+                InstanceId::parse("instance")?,
+                Default::default(),
+            ))
+            .await?;
+        let mut lookup = storage.begin_lookup(Operation::Stat).await?;
+        let root = lookup.root().await?;
+        let result = lookup.observe(&root, &"socket".parse()?).await;
+        if declared {
+            assert_eq!(result?.entry().storage_kind().as_str(), "test:socket");
+        } else {
+            let error = result.err().ok_or("accepted undeclared kind")?;
+            assert_eq!(
+                error.failure(),
+                Failure::Contract(ContractViolation::InvalidEntry)
+            );
+        }
     }
     Ok(())
 }

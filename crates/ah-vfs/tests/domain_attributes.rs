@@ -1,4 +1,4 @@
-use ah_vfs_storage::{Permissions, PermissionsError, XattrName, XattrNameError};
+use vfs_contract::{Permissions, PermissionsError, XattrName, XattrNameError};
 
 #[test]
 fn permissions_accept_exactly_mode_bits_without_entry_type_bits()

@@ -1,7 +1,7 @@
 //! Directory-handle based local storage, with staged complete-file writes.
 
 use ah_vfs::application::port::{DirectoryBindings, OperationLookup, Storage, StorageFuture};
-use ah_vfs_storage::{
+use vfs_contract::{
     BackendFailure, DirectoryCursor, DirectoryPage, Failure, Operation, StorageError,
     adapter::{BoundListRequest, DirectorySelection},
 };
@@ -45,6 +45,7 @@ async fn blocking<T: Send + 'static>(
 /// Directory handles pin the accessed directories even if paths are renamed.
 /// Reads and writes retain their own resources independently of this object.
 pub struct LinuxLocalStorage {
+    kinds: Arc<vfs_contract::StorageKindRegistry>,
     root: PathBuf,
     dir: Arc<Dir>,
     directory_bindings: Arc<DirectoryBindings<Dir>>,
@@ -53,6 +54,7 @@ pub struct LinuxLocalStorage {
 impl LinuxLocalStorage {
     pub(crate) async fn open(
         root: PathBuf,
+        kinds: Arc<vfs_contract::StorageKindRegistry>,
     ) -> Result<Self, ah_vfs::application::driver_error::LifecycleError> {
         use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
         let path = root.clone();
@@ -63,6 +65,7 @@ impl LinuxLocalStorage {
         .map_err(|source| LifecycleError::with_source(LifecycleFailure::Unavailable, source))?
         .map_err(|source| LifecycleError::with_source(LifecycleFailure::Backend, source))?;
         Ok(Self {
+            kinds,
             root,
             dir: Arc::new(dir),
             directory_bindings: Arc::new(DirectoryBindings::default()),
@@ -74,7 +77,10 @@ impl LinuxLocalStorage {
 }
 
 impl Storage for LinuxLocalStorage {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn storage_kinds(&self) -> &vfs_contract::StorageKindRegistry {
+        &self.kinds
+    }
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         crate::driver::LinuxLocalDriver::supported_capabilities()
     }
 

@@ -1,7 +1,7 @@
 //! Transfer attribute control fields separately from owned binary data.
 use super::{Empty, MAX_ATTRIBUTE_NAMES_BYTES, MAX_DATA_BYTES, Reply, StorageOp, Value};
-use ah_vfs_storage as d;
 use std::num::NonZeroUsize;
+use vfs_contract as d;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

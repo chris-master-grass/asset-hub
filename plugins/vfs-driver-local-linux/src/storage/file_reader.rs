@@ -2,7 +2,7 @@
 
 use super::{CHUNK_SIZE, blocking, fs};
 use ah_vfs::application::port::{StorageFileReader, StorageFuture};
-use ah_vfs_storage::{BackendFailure, Failure, Operation, ReadRange, StorageError};
+use vfs_contract::{BackendFailure, Failure, Operation, ReadRange, StorageError};
 
 use cap_std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

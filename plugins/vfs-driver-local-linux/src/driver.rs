@@ -10,7 +10,7 @@ use ah_vfs::application::port::{
 };
 use ah_vfs::domain::DriverKey;
 use ah_vfs::domain::namespace::ChildMountPolicy;
-use ah_vfs_storage::{
+use vfs_contract::{
     AttributeSupport, Capabilities, DirectorySupport, MutationBinding, Publication, ReadSupport,
     RenameSupport, WriteSupport,
 };
@@ -44,10 +44,19 @@ impl LinuxLocalDriver {
             .with_xattrs(AttributeSupport::ReadWrite)
     }
 
+    pub(crate) const SOCKET: &str = "linux:socket";
+    pub(crate) const FIFO: &str = "linux:fifo";
+    pub(crate) const BLOCK: &str = "linux:block-device";
+    pub(crate) const CHARACTER: &str = "linux:character-device";
     pub const KEY: &str = "local";
     pub fn new() -> Result<Self, LinuxLocalDriverError> {
+        let mut kinds = vfs_contract::StorageKindRegistry::builder();
+        for kind in [Self::SOCKET, Self::FIFO, Self::BLOCK, Self::CHARACTER] {
+            kinds.register(kind.parse()?);
+        }
         Ok(Self {
             info: DriverInfo::builder()
+                .storage_kinds(kinds.build()?)
                 .maybe_instance_config_schema(instance_config_schema())
                 .capabilities(Self::supported_capabilities())
                 .key(DriverKey::parse(Self::KEY).map_err(LinuxLocalDriverError::from)?)
@@ -96,7 +105,7 @@ impl Driver for LinuxLocalDriver {
                 return Err(LinuxLocalDriverError::InvalidData.into());
             }
             Ok(Arc::new(
-                LinuxLocalStorage::open(root)
+                LinuxLocalStorage::open(root, self.info.storage_kinds().clone())
                     .await
                     .map_err(DriverError::from)?,
             ) as Arc<dyn Storage>)

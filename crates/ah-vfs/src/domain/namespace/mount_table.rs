@@ -1,7 +1,7 @@
 use super::{ChildMountPolicy, Mount, MountId, VirtualPath};
 use crate::domain::DriverKey;
-use ah_vfs_storage::{PathError, StoragePath};
 use thiserror::Error;
+use vfs_contract::{StoragePath, StoragePathError};
 
 /// A virtual namespace with one required root mount and unique mount IDs and paths.
 ///
@@ -58,10 +58,10 @@ impl<'mount, 'path> MountResolution<'mount, 'path> {
     ///
     /// Namespace prefixes may contain characters such as `:` that storage addresses
     /// reject. Only the suffix is checked: mounting at `/cloud:archive` is valid,
-    /// while a suffix such as `file:stream` returns [`PathError::InvalidComponent`].
+    /// while a suffix such as `file:stream` returns [`StoragePathError::InvalidComponent`].
     /// The mount point itself maps to [`StoragePath::root`]. No backend is opened.
-    pub fn storage_path(&self) -> Result<StoragePath, PathError> {
-        StoragePath::parse(self.relative_path)
+    pub fn storage_path(&self) -> Result<StoragePath, StoragePathError> {
+        StoragePath::try_from(self.relative_path)
     }
 }
 

@@ -9,7 +9,7 @@
 //! recursive and cannot guarantee the VFS empty-directory removal contract.
 #![cfg(any(target_arch = "wasm32", test))]
 
-use ah_vfs_storage::{BackendFailure, ContractViolation, EntryType, Failure, Operation, Rejection};
+use vfs_contract::{BackendFailure, ContractViolation, Failure, Operation, Rejection};
 mod client;
 mod multistatus;
 
@@ -36,12 +36,12 @@ fn invalid(field: &str, kind: p::ConfigErrorKind) -> api::Failure {
     .into()
 }
 fn path(context: &api::ErrorContext, value: &str) -> Result<()> {
-    ah_vfs_storage::StoragePath::parse(value)
+    vfs_contract::StoragePath::try_from(value)
         .map(|_| ())
         .map_err(|_| context.failure(Failure::Rejected(Rejection::UnsupportedName)))
 }
-fn capabilities() -> ah_vfs_storage::Capabilities {
-    use ah_vfs_storage::{Capabilities, DirectorySupport, Publication, ReadSupport, WriteSupport};
+fn capabilities() -> vfs_contract::Capabilities {
+    use vfs_contract::{Capabilities, DirectorySupport, Publication, ReadSupport, WriteSupport};
     Capabilities::default()
         .with_stat(true)
         .with_list(true)
@@ -82,6 +82,7 @@ impl Guest for WebdavDriver {
 
             settings_schema: None,
             instance_schema: instance_schema.map(Into::into),
+            storage_kinds: vec!["webdav:resource".into()],
             config_version: 1,
         }
     }
@@ -137,7 +138,7 @@ struct WebdavStorage {
     directory_generation: [u8; 16],
 }
 impl GuestStorage for WebdavStorage {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         capabilities()
     }
 
@@ -155,8 +156,8 @@ impl GuestStorage for WebdavStorage {
 
     fn resume_directory(
         &self,
-        cursor: &ah_vfs_storage::DirectoryCursor,
-    ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
+        cursor: &vfs_contract::DirectoryCursor,
+    ) -> Result<vfs_contract::adapter::DirectorySelection> {
         self.client
             .for_operation(Operation::List)
             .resume_directory(cursor, &self.directory_generation)
@@ -164,8 +165,8 @@ impl GuestStorage for WebdavStorage {
 
     fn list_page(
         &self,
-        bound: &ah_vfs_storage::adapter::BoundListRequest,
-    ) -> Result<ah_vfs_storage::DirectoryPage> {
+        bound: &vfs_contract::adapter::BoundListRequest,
+    ) -> Result<vfs_contract::DirectoryPage> {
         self.client
             .for_operation(Operation::List)
             .list_page(bound, &self.directory_generation)
@@ -181,16 +182,16 @@ struct WebdavLookup {
 impl WebdavLookup {
     fn metadata(
         &self,
-        path: &ah_vfs_storage::StoragePath,
-    ) -> Result<(ah_vfs_storage::Entry, client::Metadata)> {
+        path: &vfs_contract::StoragePath,
+    ) -> Result<(vfs_contract::Entry, client::Metadata)> {
         let metadata = self.client.stat(path.as_str())?;
         Ok((metadata.entry.clone(), metadata))
     }
 }
 
 impl api::GuestLookup for WebdavLookup {
-    fn root(&mut self) -> Result<(u64, ah_vfs_storage::Entry)> {
-        let path = ah_vfs_storage::StoragePath::root();
+    fn root(&mut self) -> Result<(u64, vfs_contract::Entry)> {
+        let path = vfs_contract::StoragePath::root();
         let metadata = self.metadata(&path);
         self.bindings.observe(path, metadata)
     }
@@ -198,14 +199,14 @@ impl api::GuestLookup for WebdavLookup {
     fn observe(
         &mut self,
         parent: u64,
-        name: &ah_vfs_storage::EntryName,
-    ) -> Result<(u64, ah_vfs_storage::Entry)> {
+        name: &vfs_contract::EntryName,
+    ) -> Result<(u64, vfs_contract::Entry)> {
         let path = self.bindings.child_path(parent, name)?;
         let metadata = self.metadata(&path);
         self.bindings.observe(path, metadata)
     }
 
-    fn read_link(&self, id: u64) -> Result<ah_vfs_storage::LinkTarget> {
+    fn read_link(&self, id: u64) -> Result<vfs_contract::LinkTarget> {
         self.bindings.get(id)?;
         Err(self
             .client
@@ -220,8 +221,8 @@ impl api::GuestLookup for WebdavLookup {
     fn execute_stat(
         &self,
         id: u64,
-        request: ah_vfs_storage::StatRequest,
-    ) -> Result<ah_vfs_storage::Entry> {
+        request: vfs_contract::StatRequest,
+    ) -> Result<vfs_contract::Entry> {
         let (entry, _) = self.bindings.get(id)?;
         if entry.path() != request.path() {
             return Err(self.client.context.failure(Failure::InvalidBinding));
@@ -233,13 +234,13 @@ impl api::GuestLookup for WebdavLookup {
     fn execute_create_directory(
         &mut self,
         slot: api::EntrySlot<'_>,
-        request: ah_vfs_storage::CreateDirectoryRequest,
-    ) -> Result<(u64, ah_vfs_storage::Entry)> {
+        request: vfs_contract::CreateDirectoryRequest,
+    ) -> Result<(u64, vfs_contract::Entry)> {
         let client = self.client.for_operation(Operation::CreateDirectory);
         let path = request.path();
         let (parent, target) = self.bindings.slot(slot, path)?;
         request
-            .check_target(target.map(|(entry, _)| entry.entry_type()))
+            .check_target(target.map(|(entry, _)| entry.storage_kind()))
             .map_err(|reason| client.context.failure(Failure::Rejected(reason)))?;
         if !client.make_collection(path, parent)? {
             self.bindings.allow_reobserve(path);
@@ -248,7 +249,7 @@ impl api::GuestLookup for WebdavLookup {
                 .failure(Failure::Rejected(Rejection::AlreadyExists)));
         }
         let metadata = client.stat(path.as_str())?;
-        if metadata.entry.entry_type() != EntryType::Directory {
+        if !metadata.entry.is_directory() {
             return Err(client
                 .context
                 .failure(Failure::Backend(BackendFailure::Other)));
@@ -266,8 +267,8 @@ impl api::GuestLookup for WebdavLookup {
     fn select_directory(
         &self,
         id: u64,
-        request: ah_vfs_storage::ListRequest,
-    ) -> Result<ah_vfs_storage::adapter::DirectorySelection> {
+        request: vfs_contract::ListRequest,
+    ) -> Result<vfs_contract::adapter::DirectorySelection> {
         let (entry, metadata) = self.bindings.get(id)?;
         if entry.path() != request.directory() || request.after().is_some() {
             return Err(self.client.context.failure(Failure::InvalidBinding));
@@ -280,19 +281,17 @@ impl api::GuestLookup for WebdavLookup {
     fn execute_read(
         &self,
         slot: api::EntrySlot<'_>,
-        request: ah_vfs_storage::ReadRequest,
+        request: vfs_contract::ReadRequest,
     ) -> Result<api::Reader> {
         let client = self.client.clone();
         let context = client.context.clone();
         let (_, selected) = self.bindings.slot(slot, request.path())?;
         let (entry, metadata) = selected.ok_or_else(|| context.failure(Failure::InvalidBinding))?;
         request
-            .check_target(entry.entry_type())
+            .check_target(entry.storage_kind())
             .map_err(|reason| context.failure(Failure::Rejected(reason)))?;
         let etag = metadata.strong_etag();
-        let EntryType::File { size, .. } = entry.entry_type() else {
-            return Err(context.failure(Failure::Rejected(Rejection::NotRegularFile)));
-        };
+        let size = entry.size();
         let size =
             size.ok_or_else(|| context.failure(Failure::Rejected(Rejection::Unsupported)))?;
         let path = entry.path().as_str().to_owned();
@@ -326,13 +325,13 @@ impl api::GuestLookup for WebdavLookup {
     fn execute_write(
         &self,
         slot: api::EntrySlot<'_>,
-        request: ah_vfs_storage::WriteRequest,
+        request: vfs_contract::WriteRequest,
     ) -> Result<api::Writer> {
         let client = self.client.clone();
         let context = &client.context;
         let (parent, target) = self.bindings.slot(slot, request.path())?;
         request
-            .check_target(target.map(|(entry, _)| entry.entry_type()))
+            .check_target(target.map(|(entry, _)| entry.storage_kind()))
             .map_err(|reason| context.failure(Failure::Rejected(reason)))?;
         let condition = client.write_condition(parent, target.map(|(_, metadata)| metadata))?;
         let path = request.path().as_str().to_owned();
@@ -444,7 +443,7 @@ impl GuestWriter for WebdavWriter {
         *self.session.borrow_mut() = Some(session);
         Ok(())
     }
-    fn commit(&self) -> Result<ah_vfs_storage::Entry> {
+    fn commit(&self) -> Result<vfs_contract::Entry> {
         let context = api::ErrorContext::storage(Operation::Write);
         // Both success and failure are terminal; no remote request is retried.
         let session = self
@@ -488,7 +487,7 @@ mod tests {
         assert!(!caps.remove());
         assert_eq!(
             caps.directories(),
-            ah_vfs_storage::DirectorySupport::hierarchical(true, true)
+            vfs_contract::DirectorySupport::hierarchical(true, true)
         );
         Ok(())
     }
@@ -499,14 +498,14 @@ mod tests {
         // Native WIT HTTP imports panic if called, so this also verifies that
         // unsupported removal does not inspect or mutate remote resources.
         for path in ["file", "empty-dir", "nonempty-dir", "missing"] {
-            use ah_vfs_storage::{EntryName, RemoveKind, RemoveRequest, StoragePath};
             use api::GuestLookup;
+            use vfs_contract::{EntryName, RemoveKind, RemoveRequest, StoragePath};
             let context = api::ErrorContext::storage(Operation::Remove);
-            let address = StoragePath::parse(path).map_err(|_| {
+            let address = StoragePath::try_from(path).map_err(|_| {
                 context.failure(Failure::Contract(ContractViolation::InvalidResponse))
             })?;
             let invalid = || context.failure(Failure::Contract(ContractViolation::InvalidResponse));
-            let name = EntryName::parse(path).map_err(|_| invalid())?;
+            let name = EntryName::try_from(path).map_err(|_| invalid())?;
             let request =
                 RemoveRequest::new(address, RemoveKind::NonDirectory).map_err(|_| invalid())?;
             let lookup = WebdavLookup {
@@ -532,7 +531,7 @@ mod tests {
                 Some((
                     Operation::Remove,
                     Failure::Rejected(Rejection::Unsupported),
-                    ah_vfs_storage::MutationOutcome::Unchanged
+                    vfs_contract::MutationOutcome::Unchanged
                 )),
                 "path: {path}"
             );

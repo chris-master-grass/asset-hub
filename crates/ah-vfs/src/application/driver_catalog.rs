@@ -7,20 +7,48 @@ use crate::{
 
 use std::collections::HashMap;
 use std::{fmt, sync::Arc};
+use vfs_contract::StorageKindRegistry;
 
 /// Driver registrations for the current host process, indexed by stable keys.
 ///
 /// Drivers own their declarations and behavior. Live instances are managed
 /// separately from registrations, and borrowed handles may be cloned by callers.
-#[derive(Default)]
 pub struct DriverCatalog {
+    kinds: Arc<StorageKindRegistry>,
     drivers: HashMap<DriverKey, Arc<dyn Driver>>,
+}
+
+impl Default for DriverCatalog {
+    fn default() -> Self {
+        Self {
+            drivers: HashMap::new(),
+            kinds: super::driver_info::BUILTIN_KINDS.clone(),
+        }
+    }
 }
 
 impl DriverCatalog {
     /// Create an empty catalog.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn collect_kinds<'a>(
+        drivers: impl Iterator<Item = &'a Arc<dyn Driver>>,
+    ) -> Result<Arc<StorageKindRegistry>, DriverCatalogError> {
+        let mut builder = StorageKindRegistry::builder();
+        for kind in drivers.flat_map(|driver| driver.info().custom_storage_kinds()) {
+            builder.register(kind.clone());
+        }
+        builder
+            .build()
+            .map(Arc::new)
+            .map_err(DriverCatalogError::StorageKinds)
+    }
+
+    /// An immutable snapshot of the roots available to the logical entry hierarchy.
+    pub fn storage_kinds(&self) -> &Arc<StorageKindRegistry> {
+        &self.kinds
     }
 
     /// Initialize once and register only on success. Duplicate keys are rejected
@@ -35,6 +63,7 @@ impl DriverCatalog {
         if self.drivers.contains_key(&key) {
             return Err(DriverCatalogError::AlreadyRegistered(key));
         }
+        let kinds = Self::collect_kinds(self.drivers.values().chain(std::iter::once(&driver)))?;
         if let Some(schema) = driver.info().instance_config_schema() {
             super::schema::validate_instance_config_schema(schema)
                 .map_err(DriverCatalogError::InvalidDeclaration)?;
@@ -43,6 +72,7 @@ impl DriverCatalog {
             .initialize(settings)
             .await
             .map_err(DriverCatalogError::Initialization)?;
+        self.kinds = kinds;
         self.drivers.insert(key, driver);
         Ok(())
     }
@@ -52,9 +82,18 @@ impl DriverCatalog {
     /// The shared handle is returned; existing driver and storage handles stay valid.
     /// Plugin unloading requires a separate lifecycle policy.
     pub fn unregister(&mut self, key: &DriverKey) -> Result<Arc<dyn Driver>, DriverCatalogError> {
-        self.drivers
+        let kinds = Self::collect_kinds(
+            self.drivers
+                .iter()
+                .filter(|(id, _)| *id != key)
+                .map(|(_, driver)| driver),
+        )?;
+        let removed = self
+            .drivers
             .remove(key)
-            .ok_or_else(|| DriverCatalogError::NotRegistered(key.clone()))
+            .ok_or_else(|| DriverCatalogError::NotRegistered(key.clone()))?;
+        self.kinds = kinds;
+        Ok(removed)
     }
 
     /// Borrow a registered driver, or return `None` for an unknown key.

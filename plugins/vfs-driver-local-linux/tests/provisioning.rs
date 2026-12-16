@@ -6,7 +6,7 @@ mod common;
 use ah_vfs::application::driver_error::DriverError;
 use ah_vfs::application::dto::*;
 use ah_vfs::application::port::*;
-use ah_vfs_storage::StoragePath;
+use vfs_contract::StoragePath;
 use vfs_driver_local_linux::LinuxLocalDriver;
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 #[tokio::test]
@@ -47,13 +47,13 @@ async fn host_creation_opens_for_read_write_and_rejects_root_changes() -> Result
     let storage = driver
         .open(registry.open_context(instance.id.clone()).await?)
         .await?;
-    let path = StoragePath::parse("file")?;
+    let path = StoragePath::try_from("file")?;
     let mut writer = storage
         .write_file(
             ah_vfs::resolve::operand::WriteOperand::new(
                 path.clone().to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -64,7 +64,7 @@ async fn host_creation_opens_for_read_write_and_rejects_root_changes() -> Result
         .read_file(
             ah_vfs::resolve::operand::ReadOperand::new(
                 (path).to_rooted_expr(),
-                ah_vfs_storage::ReadRange::FULL,
+                vfs_contract::ReadRange::FULL,
             ),
             Default::default(),
         )

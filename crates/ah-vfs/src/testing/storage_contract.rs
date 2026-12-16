@@ -7,19 +7,19 @@ use crate::resolve::StorageOperations;
 use crate::resolve::operand::{CreateDirectoryOperand, RenameOperand};
 use crate::resolve::operand::{ListOperand, ListOperandTarget};
 use crate::resolve::path::{PathExpr, RootedPath};
-use ah_vfs_storage::RenameMode;
-use ah_vfs_storage::RenameSupport;
-use ah_vfs_storage::{
-    BackendFailure, Capabilities, EntryName, EntryType, MutationOutcome, Operation,
+use vfs_contract::RenameMode;
+use vfs_contract::RenameSupport;
+use vfs_contract::{
+    BackendFailure, Capabilities, EntryName, MutationOutcome, Operation, StorageKind,
 };
-use ah_vfs_storage::{Failure, Rejection, StorageError, StoragePath};
+use vfs_contract::{Failure, Rejection, StorageError, StoragePath};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A Stat lookup accepts its own root observation and rejects another
 /// lookup's observation, even when both address the same root.
 pub async fn assert_stat_binding_contract(storage: &dyn Storage) -> TestResult {
-    use ah_vfs_storage::StatRequest;
+    use vfs_contract::StatRequest;
 
     let mut other = storage.begin_lookup(Operation::Stat).await?;
     let mut current = storage.begin_lookup(Operation::Stat).await?;
@@ -48,8 +48,8 @@ pub async fn assert_execution_binding_contract(
     storage: &dyn Storage,
     capabilities: Capabilities,
 ) -> TestResult {
-    let parent_name = EntryName::parse("binding-dir")?;
-    let destination = EntryName::parse("moved")?;
+    let parent_name = EntryName::try_from("binding-dir")?;
+    let destination = EntryName::try_from("moved")?;
     let wrong = path("binding-dir/wrong")?;
     mkdir(storage, "binding-dir/subdir").await?;
     put(storage, "binding-file", b"original").await?;
@@ -84,7 +84,7 @@ pub async fn assert_execution_binding_contract(
     .into_iter()
     .filter(|op| capabilities.supports(*op))
     {
-        let name = EntryName::parse(match op {
+        let name = EntryName::try_from(match op {
             Operation::List => "subdir",
             Operation::ReadLink => "link",
             Operation::Write | Operation::CreateDirectory => "new",
@@ -205,13 +205,13 @@ async fn execute_slot(
     destination: &EntryName,
     address: StoragePath,
 ) -> TestResult<Result<(), StorageError>> {
-    use ah_vfs_storage::{
+    use std::num::NonZeroUsize;
+    use vfs_contract::{
         AttributeAction as A, AttributeRequest, CreateDirectoryRequest, ListRequest, PageSize,
         Permissions, Publication, ReadLinkRequest, ReadRange, ReadRequest, RemoveKind,
         RemoveRequest, RenameRequest, StatRequest, WriteMode, WriteRequest, XattrName,
         XattrWriteMode,
     };
-    use std::num::NonZeroUsize;
 
     let entry = || {
         slot.entry
@@ -315,7 +315,7 @@ fn assert_execution_failure(
 }
 
 fn path(value: &str) -> TestResult<StoragePath> {
-    Ok(StoragePath::parse(value)?)
+    Ok(StoragePath::try_from(value)?)
 }
 
 async fn put(storage: &dyn Storage, name: &str, bytes: &[u8]) -> TestResult {
@@ -323,8 +323,8 @@ async fn put(storage: &dyn Storage, name: &str, bytes: &[u8]) -> TestResult {
         .write_file(
             crate::resolve::operand::WriteOperand::new(
                 path(name)?.to_rooted_expr(),
-                ah_vfs_storage::WriteMode::CreateNew,
-                ah_vfs_storage::Publication::Staged,
+                vfs_contract::WriteMode::CreateNew,
+                vfs_contract::Publication::Staged,
             ),
             Default::default(),
         )
@@ -350,7 +350,7 @@ async fn get(storage: &dyn Storage, name: &str) -> TestResult<Vec<u8>> {
             .read_file(
                 crate::resolve::operand::ReadOperand::new(
                     path(name)?.to_rooted_expr(),
-                    ah_vfs_storage::ReadRange::FULL,
+                    vfs_contract::ReadRange::FULL,
                 ),
                 Default::default(),
             )
@@ -420,7 +420,7 @@ pub async fn assert_range_read_contract(storage: &dyn Storage) -> TestResult {
                 .read_file(
                     crate::resolve::operand::ReadOperand::new(
                         path(name)?.to_rooted_expr(),
-                        ah_vfs_storage::ReadRange::new(offset, length)?,
+                        vfs_contract::ReadRange::new(offset, length)?,
                     ),
                     Default::default(),
                 )
@@ -450,7 +450,7 @@ pub async fn assert_range_read_contract(storage: &dyn Storage) -> TestResult {
                 .read_file(
                     crate::resolve::operand::ReadOperand::new(
                         path(name)?.to_rooted_expr(),
-                        ah_vfs_storage::ReadRange::new(u64::MAX, length)?,
+                        vfs_contract::ReadRange::new(u64::MAX, length)?,
                     ),
                     Default::default(),
                 )
@@ -467,7 +467,7 @@ pub async fn assert_range_read_contract(storage: &dyn Storage) -> TestResult {
 /// The fixture must be empty and isolated; the assertion writes files and dirs.
 pub async fn assert_create_dir_contract(storage: &dyn Storage) -> TestResult {
     use crate::resolve::operand::CreateDirectoryMode::{Recursive, Single};
-    use ah_vfs_storage::MutationOutcome;
+    use vfs_contract::MutationOutcome;
 
     let create = |operand: &str, mode| -> TestResult<_> {
         Ok(storage.create_dir(
@@ -534,7 +534,7 @@ pub async fn assert_create_dir_contract(storage: &dyn Storage) -> TestResult {
             .await?;
         let entry = create(name, Recursive)?.await?;
         assert_eq!(entry.path(), before.path());
-        assert_eq!(entry.entry_type(), EntryType::Directory);
+        assert_eq!(entry.storage_kind(), &StorageKind::directory());
         assert_eq!(entry.modified(), before.modified());
         let after = storage
             .stat_entry(
@@ -545,7 +545,7 @@ pub async fn assert_create_dir_contract(storage: &dyn Storage) -> TestResult {
                 Default::default(),
             )
             .await?;
-        assert_eq!(after.entry_type(), before.entry_type());
+        assert_eq!(after.storage_kind(), before.storage_kind());
         assert_eq!(after.modified(), before.modified());
 
         let error = create(name, Single)?
@@ -559,7 +559,7 @@ pub async fn assert_create_dir_contract(storage: &dyn Storage) -> TestResult {
 
     let entry = create("new/parents/leaf", Recursive)?.await?;
     assert_eq!(entry.path(), &path("new/parents/leaf")?);
-    assert_eq!(entry.entry_type(), EntryType::Directory);
+    assert_eq!(entry.storage_kind(), &StorageKind::directory());
     for name in ["new", "new/parents", "new/parents/leaf"] {
         assert_eq!(
             storage
@@ -571,12 +571,12 @@ pub async fn assert_create_dir_contract(storage: &dyn Storage) -> TestResult {
                     Default::default()
                 )
                 .await?
-                .entry_type(),
-            EntryType::Directory
+                .storage_kind(),
+            &StorageKind::directory()
         );
     }
     let entry = create("new/sibling", Single)?.await?;
-    assert_eq!(entry.entry_type(), EntryType::Directory);
+    assert_eq!(entry.storage_kind(), &StorageKind::directory());
     let entry = create("before/../target/", Recursive)?.await?;
     assert_eq!(entry.path(), &path("target")?);
     assert!(exists(storage, "before").await?);
@@ -595,11 +595,11 @@ pub async fn assert_create_dir_contract(storage: &dyn Storage) -> TestResult {
 /// Assert directory cursor validation and ordered pagination on fresh writable storage.
 /// The fixture must be empty and isolated; the assertion writes files and dirs.
 pub async fn assert_pagination_contract(storage: &dyn Storage) -> TestResult {
-    use ah_vfs_storage::PageSize;
+    use vfs_contract::PageSize;
     assert!(PageSize::new(0).is_err());
     assert!(PageSize::new(PageSize::MAX + 1).is_err());
     for after in ["", ".", "..", "a/b", "a\\b", "a:b", "a\0b"] {
-        assert!(ah_vfs_storage::EntryName::parse(after).is_err());
+        assert!(vfs_contract::EntryName::try_from(after).is_err());
     }
     for name in ["a", "b", "文件"] {
         put(storage, name, b"").await?;
@@ -666,7 +666,7 @@ pub async fn assert_same_path_rename_contract(
             if mode == RenameMode::Replace {
                 let entry = result?;
                 assert_eq!(entry.path(), before.path());
-                assert_eq!(entry.entry_type(), before.entry_type());
+                assert_eq!(entry.storage_kind(), before.storage_kind());
                 assert_eq!(entry.modified(), before.modified());
             } else {
                 assert_eq!(
@@ -687,7 +687,7 @@ pub async fn assert_same_path_rename_contract(
                 )
                 .await?;
             assert_eq!(after.path(), before.path());
-            assert_eq!(after.entry_type(), before.entry_type());
+            assert_eq!(after.storage_kind(), before.storage_kind());
             assert_eq!(after.modified(), before.modified());
             assert_eq!(get(storage, "file").await?, b"file content");
             assert!(exists(storage, "dir/child").await?);

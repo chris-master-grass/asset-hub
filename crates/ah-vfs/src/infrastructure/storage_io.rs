@@ -2,9 +2,9 @@
 use std::io;
 /// Portable I/O categories. Native filesystem-specific errno refinements remain
 /// in adapters, before this common fallback.
-pub fn io_failure(source: &io::Error) -> ah_vfs_storage::Failure {
-    use ah_vfs_storage::{BackendFailure, Failure, Rejection};
+pub fn io_failure(source: &io::Error) -> vfs_contract::Failure {
     use io::ErrorKind as I;
+    use vfs_contract::{BackendFailure, Failure, Rejection};
     match source.kind() {
         I::NotFound => Failure::Rejected(Rejection::NotFound),
         I::AlreadyExists => Failure::Rejected(Rejection::AlreadyExists),

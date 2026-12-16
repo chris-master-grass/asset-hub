@@ -1,6 +1,6 @@
 use super::*;
-use ah_vfs_storage::ContractViolation;
 use prost::Message;
+use vfs_contract::ContractViolation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodecError {
@@ -236,7 +236,7 @@ pub fn validate_request(request: &Request) -> Result<()> {
             if v.lookup == 0
                 || v.parent == 0
                 || super::decode_lookup_purpose(&v.purpose).is_none()
-                || ah_vfs_storage::EntryName::parse(&v.name).is_err() =>
+                || vfs_contract::EntryName::try_from(v.name.as_str()).is_err() =>
         {
             return Err(CodecError::InvalidData);
         }
@@ -249,12 +249,12 @@ pub fn validate_request(request: &Request) -> Result<()> {
             }
             if let Some(slot) = &v.final_slot {
                 if super::decode_lookup_purpose(&v.purpose)
-                    != Some(ah_vfs_storage::Operation::ReadLink)
+                    != Some(vfs_contract::Operation::ReadLink)
                 {
                     return Err(CodecError::InvalidData);
                 }
                 if super::decode_lookup_purpose(&v.purpose)
-                    != Some(ah_vfs_storage::Operation::ReadLink)
+                    != Some(vfs_contract::Operation::ReadLink)
                 {
                     return Err(CodecError::InvalidData);
                 }
@@ -266,10 +266,8 @@ pub fn validate_request(request: &Request) -> Result<()> {
     bound(request.encoded_len(), &request.data)
 }
 fn check_entry(value: &Entry) -> Result<()> {
-    if !matches!(
-        EntryKind::try_from(value.kind),
-        Ok(EntryKind::File | EntryKind::Dir | EntryKind::Symlink | EntryKind::Other)
-    ) || value.modified.is_some_and(|v| v.nanos >= 1_000_000_000)
+    if vfs_contract::StorageKind::try_from(value.kind.as_str()).is_err()
+        || value.modified.is_some_and(|v| v.nanos >= 1_000_000_000)
     {
         return Err(CodecError::InvalidData);
     }

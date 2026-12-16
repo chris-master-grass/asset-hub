@@ -21,7 +21,7 @@ panic = "warn"
 [dependencies]
 ah-id = { version = "0.1.0", features = ["uuid_v7"] }
 sha2 = "0.10"
-ah-vfs-storage = { path = "../../crates/ah-vfs-storage", version = "0.1.0" }
+vfs-contract = { path = "../../crates/vfs-contract", version = "0.1.0" }
 http = "1.5.0"
 vfs-plugin-guest = { path = "../../crates/vfs-plugin-guest", version = "0.1.0" }
 vfs-plugin-protocol = { path = "../../crates/vfs-plugin-protocol", version = "0.1.0" }

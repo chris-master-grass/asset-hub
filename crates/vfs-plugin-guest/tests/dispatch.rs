@@ -1,8 +1,8 @@
-use ah_vfs_storage::{
+use std::cell::{Cell, RefCell};
+use vfs_contract::{
     AttributeAction, AttributeRequest, AttributeResult, AttributeSupport, BackendFailure, Failure,
     MutationBinding, Operation, Permissions, Rejection, StorageError, StoragePath,
 };
-use std::cell::{Cell, RefCell};
 use vfs_plugin_guest::{Dispatcher, api::*};
 use vfs_plugin_protocol::{self as p, Operation as Op, Value};
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -12,17 +12,14 @@ std::thread_local! {
     static DECLARE_MUTATION_BINDING: Cell<MutationBinding> = const { Cell::new(MutationBinding::ParentPinned) };
     static ATTRIBUTE_CALLS: Cell<usize> = const { Cell::new(0) };
 }
-fn fixture_capabilities(
-    attributes: bool,
-    binding: MutationBinding,
-) -> ah_vfs_storage::Capabilities {
-    ah_vfs_storage::Capabilities::default()
+fn fixture_capabilities(attributes: bool, binding: MutationBinding) -> vfs_contract::Capabilities {
+    vfs_contract::Capabilities::default()
         .with_stat(true)
         .with_list(true)
         .with_read_link(true)
-        .with_read(ah_vfs_storage::ReadSupport::Range)
-        .with_write(ah_vfs_storage::WriteSupport {
-            create_new: Some(ah_vfs_storage::Publication::Staged),
+        .with_read(vfs_contract::ReadSupport::Range)
+        .with_write(vfs_contract::WriteSupport {
+            create_new: Some(vfs_contract::Publication::Staged),
             create_or_replace: None,
         })
         .with_permissions(if attributes {
@@ -49,6 +46,7 @@ impl Guest for Driver {
             ),
             settings_schema: None,
             instance_schema: None,
+            storage_kinds: vec![],
             config_version: 1,
         }
     }
@@ -84,10 +82,10 @@ impl Guest for Driver {
         }))
     }
 }
-fn entry(size: u64) -> Result<ah_vfs_storage::Entry> {
-    let path =
-        StoragePath::parse("file").map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
-    ah_vfs_storage::Entry::new(path, ah_vfs_storage::EntryType::file(Some(size)), None)
+fn entry(size: u64) -> Result<vfs_contract::Entry> {
+    let path = StoragePath::try_from("file")
+        .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
+    vfs_contract::Entry::new(path, vfs_contract::StorageKind::file(), Some(size), None)
         .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest).into())
 }
 struct Store {
@@ -99,7 +97,7 @@ impl GuestStorage for Store {
     fn chunk_size(&self) -> std::num::NonZeroUsize {
         std::num::NonZeroUsize::new(65536).unwrap_or(std::num::NonZeroUsize::MIN)
     }
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         let binding = if self.final_slot_atomic {
             MutationBinding::FinalSlotAtomic
         } else {
@@ -113,9 +111,9 @@ impl GuestStorage for Store {
     }
     fn list_page(
         &self,
-        bound: &ah_vfs_storage::adapter::BoundListRequest,
-    ) -> Result<ah_vfs_storage::DirectoryPage> {
-        use ah_vfs_storage::{ContractViolation, DirectoryPage, ListRequest};
+        bound: &vfs_contract::adapter::BoundListRequest,
+    ) -> Result<vfs_contract::DirectoryPage> {
+        use vfs_contract::{ContractViolation, DirectoryPage, ListRequest};
 
         let invalid = || {
             ErrorContext::storage(Operation::List)
@@ -146,7 +144,7 @@ impl GuestWriter for Output {
         self.bytes.borrow_mut().extend(data);
         Ok(())
     }
-    fn commit(&self) -> Result<ah_vfs_storage::Entry> {
+    fn commit(&self) -> Result<vfs_contract::Entry> {
         COMMITS.with(|v| v.set(v.get() + 1));
         if self.fail {
             Err(StorageError::after_dispatch(
@@ -210,7 +208,7 @@ fn open(dispatcher: &mut Dispatcher<Driver>, fail: bool) -> TestResult<u64> {
 }
 #[test]
 fn dispatch_rejects_a_first_page_returned_for_a_continuation() -> TestResult {
-    use ah_vfs_storage::{
+    use vfs_contract::{
         ContractViolation, ListRequest, MutationOutcome, PageSize,
         adapter::{DirectoryIdentity, DirectorySelection},
     };
@@ -554,10 +552,11 @@ fn storage_failure(error: StorageError) -> p::Failure {
 
 struct ObservedFixture(Operation, bool);
 impl GuestLookup for ObservedFixture {
-    fn root(&mut self) -> Result<(u64, ah_vfs_storage::Entry)> {
-        let entry = ah_vfs_storage::Entry::new(
+    fn root(&mut self) -> Result<(u64, vfs_contract::Entry)> {
+        let entry = vfs_contract::Entry::new(
             StoragePath::root(),
-            ah_vfs_storage::EntryType::Directory,
+            vfs_contract::StorageKind::directory(),
+            None,
             None,
         )
         .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
@@ -567,8 +566,8 @@ impl GuestLookup for ObservedFixture {
     fn observe(
         &mut self,
         parent: u64,
-        name: &ah_vfs_storage::EntryName,
-    ) -> Result<(u64, ah_vfs_storage::Entry)> {
+        name: &vfs_contract::EntryName,
+    ) -> Result<(u64, vfs_contract::Entry)> {
         assert_eq!(parent, 70);
         if self.0 == Operation::Write {
             return Err(
@@ -577,32 +576,28 @@ impl GuestLookup for ObservedFixture {
         }
         let kind = if self.0 == Operation::ReadLink {
             assert_eq!(name.as_str(), "opaque");
-            ah_vfs_storage::EntryType::Symlink
+            vfs_contract::StorageKind::symlink()
         } else {
             assert_eq!(name.as_str(), "file");
-            ah_vfs_storage::EntryType::file(None)
+            vfs_contract::StorageKind::file()
         };
         let path = StoragePath::root()
             .join(name)
             .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
-        let entry = ah_vfs_storage::Entry::new(path, kind, None)
+        let entry = vfs_contract::Entry::new(path, kind, None, None)
             .map_err(|_| p::Failure::new(p::FailureCode::InvalidRequest))?;
         Ok((71, entry))
     }
 
-    fn execute_stat(
-        &self,
-        _: u64,
-        _: ah_vfs_storage::StatRequest,
-    ) -> Result<ah_vfs_storage::Entry> {
+    fn execute_stat(&self, _: u64, _: vfs_contract::StatRequest) -> Result<vfs_contract::Entry> {
         entry(0)
     }
 
-    fn execute_read(&self, _: EntrySlot<'_>, _: ah_vfs_storage::ReadRequest) -> Result<Reader> {
+    fn execute_read(&self, _: EntrySlot<'_>, _: vfs_contract::ReadRequest) -> Result<Reader> {
         Ok(Reader::new(Input(Cell::new(false))))
     }
 
-    fn execute_write(&self, _: EntrySlot<'_>, _: ah_vfs_storage::WriteRequest) -> Result<Writer> {
+    fn execute_write(&self, _: EntrySlot<'_>, _: vfs_contract::WriteRequest) -> Result<Writer> {
         Ok(Writer::new(Output {
             fail: self.1,
             bytes: RefCell::new(vec![]),
@@ -611,7 +606,7 @@ impl GuestLookup for ObservedFixture {
 
     fn execute_attribute(
         &self,
-        slot: Option<(u64, &ah_vfs_storage::EntryName)>,
+        slot: Option<(u64, &vfs_contract::EntryName)>,
         entry: u64,
         request: AttributeRequest,
     ) -> Result<AttributeResult> {
@@ -629,9 +624,9 @@ impl GuestLookup for ObservedFixture {
         Ok(AttributeResult::Permissions(mode))
     }
 
-    fn read_link(&self, entry: u64) -> Result<ah_vfs_storage::LinkTarget> {
+    fn read_link(&self, entry: u64) -> Result<vfs_contract::LinkTarget> {
         assert_eq!(entry, 71);
-        Ok(ah_vfs_storage::LinkTarget::new(vec![0xff, b'/']))
+        Ok(vfs_contract::LinkTarget::new(vec![0xff, b'/']))
     }
 
     fn verify(&self) -> Result<()> {
@@ -832,7 +827,7 @@ fn guest_dispatch_checks_attribute_capabilities_and_admits_read_only_requests() 
         }),
     };
     let operation = |action| -> TestResult<_> {
-        let request = AttributeRequest::new(StoragePath::parse("file")?, action);
+        let request = AttributeRequest::new(StoragePath::try_from("file")?, action);
         let (op, data) = p::encode_attribute(request, target.clone())?;
         Ok((
             Op::Storage(p::StorageCall {
@@ -846,7 +841,7 @@ fn guest_dispatch_checks_attribute_capabilities_and_admits_read_only_requests() 
     let reply = call(&mut dispatcher, read, data)?;
     assert_eq!(
         p::decode_attribute_result(
-            ah_vfs_storage::adapter::AttributeExpectation::Permissions,
+            vfs_contract::adapter::AttributeExpectation::Permissions,
             reply
         )?,
         AttributeResult::Permissions(Permissions::new(0o440)?)

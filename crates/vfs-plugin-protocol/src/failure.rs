@@ -1,6 +1,6 @@
 //! Lossless storage failure messages, independent of lifecycle status codes.
 use crate::{MutationOutcome, StorageFailure};
-use ah_vfs_storage as d;
+use vfs_contract as d;
 const OPERATIONS: &[(&str, d::Operation)] = &[
     ("stat", d::Operation::Stat),
     ("list", d::Operation::List),

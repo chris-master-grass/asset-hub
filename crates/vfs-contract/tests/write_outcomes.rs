@@ -1,7 +1,7 @@
 //! Isolated write lifecycle examples with independently observable contents
 //! and the evidence available to an adapter.
-use ah_vfs_storage::*;
 use std::{error::Error, io};
+use vfs_contract::*;
 
 const ORIGINAL: &[u8] = b"old content";
 const REPLACEMENT: &[u8] = b"new content";

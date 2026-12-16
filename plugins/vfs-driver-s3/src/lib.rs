@@ -4,7 +4,7 @@
 //! The portable component uses WASIp2 HTTP and the standard library clock. Directories are implicit prefixes; empty-directory creation,
 //! rename, permissions and xattrs are deliberately unsupported. File/prefix
 //! collisions are rejected rather than silently selecting one interpretation.
-use ah_vfs_storage::{BackendFailure, ContractViolation, EntryType, Failure, Operation, Rejection};
+use vfs_contract::{BackendFailure, ContractViolation, Failure, Operation, Rejection, StorageKind};
 mod s3;
 use std::num::NonZeroUsize;
 use std::{
@@ -26,12 +26,12 @@ fn invalid(field: &str, kind: p::ConfigErrorKind) -> api::Failure {
     .into()
 }
 fn path(context: &api::ErrorContext, path: &str) -> Result<()> {
-    ah_vfs_storage::StoragePath::parse(path)
+    vfs_contract::StoragePath::try_from(path)
         .map(|_| ())
         .map_err(|_| context.failure(Failure::Rejected(Rejection::UnsupportedName)))
 }
-fn caps() -> ah_vfs_storage::Capabilities {
-    use ah_vfs_storage::{Capabilities, DirectorySupport, Publication, ReadSupport, WriteSupport};
+fn caps() -> vfs_contract::Capabilities {
+    use vfs_contract::{Capabilities, DirectorySupport, Publication, ReadSupport, WriteSupport};
     Capabilities::default()
         .with_stat(true)
         .with_read(ReadSupport::Range)
@@ -73,6 +73,7 @@ impl Guest for S3Driver {
 
             settings_schema: None,
             instance_schema: Some(schema.into()),
+            storage_kinds: vec![],
             config_version: 1,
         }
     }
@@ -122,7 +123,7 @@ struct S3Storage {
     client: s3::Client,
 }
 impl GuestStorage for S3Storage {
-    fn capabilities(&self) -> ah_vfs_storage::Capabilities {
+    fn capabilities(&self) -> vfs_contract::Capabilities {
         caps()
     }
 
@@ -144,9 +145,9 @@ struct S3Lookup {
 }
 
 impl api::GuestLookup for S3Lookup {
-    fn root(&mut self) -> Result<(u64, ah_vfs_storage::Entry)> {
+    fn root(&mut self) -> Result<(u64, vfs_contract::Entry)> {
         self.bindings.observe(
-            ah_vfs_storage::StoragePath::root(),
+            vfs_contract::StoragePath::root(),
             self.client.stat_object(""),
         )
     }
@@ -154,14 +155,14 @@ impl api::GuestLookup for S3Lookup {
     fn observe(
         &mut self,
         parent: u64,
-        name: &ah_vfs_storage::EntryName,
-    ) -> Result<(u64, ah_vfs_storage::Entry)> {
+        name: &vfs_contract::EntryName,
+    ) -> Result<(u64, vfs_contract::Entry)> {
         let path = self.bindings.child_path(parent, name)?;
         let value = self.client.stat_object(path.as_str());
         self.bindings.observe(path, value)
     }
 
-    fn read_link(&self, id: u64) -> Result<ah_vfs_storage::LinkTarget> {
+    fn read_link(&self, id: u64) -> Result<vfs_contract::LinkTarget> {
         self.bindings.get(id)?;
         Err(self
             .client
@@ -177,8 +178,8 @@ impl api::GuestLookup for S3Lookup {
     fn execute_stat(
         &self,
         id: u64,
-        request: ah_vfs_storage::StatRequest,
-    ) -> Result<ah_vfs_storage::Entry> {
+        request: vfs_contract::StatRequest,
+    ) -> Result<vfs_contract::Entry> {
         let (entry, _) = self.bindings.get(id)?;
         if entry.path() != request.path() {
             return Err(self.client.context.failure(Failure::InvalidBinding));
@@ -190,14 +191,14 @@ impl api::GuestLookup for S3Lookup {
     fn execute_remove(
         &self,
         slot: api::EntrySlot<'_>,
-        request: ah_vfs_storage::RemoveRequest,
+        request: vfs_contract::RemoveRequest,
     ) -> Result<()> {
         let client = &self.client;
         let context = &client.context;
         let (_, selected) = self.bindings.slot(slot, request.path())?;
         let (entry, etag) = selected.ok_or_else(|| context.failure(Failure::InvalidBinding))?;
         request
-            .check_target(entry.entry_type())
+            .check_target(entry.storage_kind())
             .map_err(|reason| context.failure(Failure::Rejected(reason)))?;
         let etag = etag.clone();
         let etag =
@@ -211,7 +212,7 @@ impl api::GuestLookup for S3Lookup {
         )?;
         if reply.status().as_u16() != 204 || !reply.body().is_empty() {
             return Err(context.failure(Failure::Contract(
-                ah_vfs_storage::ContractViolation::InvalidResponse,
+                vfs_contract::ContractViolation::InvalidResponse,
             )));
         }
         Ok(())
@@ -219,20 +220,17 @@ impl api::GuestLookup for S3Lookup {
     fn execute_read(
         &self,
         slot: api::EntrySlot<'_>,
-        request: ah_vfs_storage::ReadRequest,
+        request: vfs_contract::ReadRequest,
     ) -> Result<api::Reader> {
         let client = self.client.clone();
         let context = client.context.clone();
         let (_, selected) = self.bindings.slot(slot, request.path())?;
         let (entry, etag) = selected.ok_or_else(|| context.failure(Failure::InvalidBinding))?;
         request
-            .check_target(entry.entry_type())
+            .check_target(entry.storage_kind())
             .map_err(|reason| context.failure(Failure::Rejected(reason)))?;
         let etag = etag.clone();
-        let EntryType::File {
-            size: Some(size), ..
-        } = entry.entry_type()
-        else {
+        let Some(size) = entry.size() else {
             return Err(context.failure(Failure::Backend(BackendFailure::CorruptData)));
         };
         let offset = request.range().offset();
@@ -257,14 +255,14 @@ impl api::GuestLookup for S3Lookup {
     fn execute_write(
         &self,
         slot: api::EntrySlot<'_>,
-        request: ah_vfs_storage::WriteRequest,
+        request: vfs_contract::WriteRequest,
     ) -> Result<api::Writer> {
         let client = self.client.clone();
         let context = client.context.clone();
         let path = request.path().clone();
         let (_, selected) = self.bindings.slot(slot, &path)?;
         request
-            .check_target(selected.map(|(entry, _)| entry.entry_type()))
+            .check_target(selected.map(|(entry, _)| entry.storage_kind()))
             .map_err(|reason| context.failure(Failure::Rejected(reason)))?;
         let destination = selected.map(|(_, etag)| etag.clone());
         // A prefix has no directory identity which S3 can conditionally bind.
@@ -343,7 +341,7 @@ impl GuestReader for S3Reader {
 const PART_SIZE: usize = 5 * 1024 * 1024;
 struct Upload {
     client: s3::Client,
-    path: ah_vfs_storage::StoragePath,
+    path: vfs_contract::StoragePath,
     target: Option<String>,
     upload: Option<String>,
     buffer: Vec<u8>,
@@ -410,16 +408,17 @@ impl GuestWriter for S3Writer {
         *self.session.borrow_mut() = Some(session);
         Ok(())
     }
-    fn commit(&self) -> Result<ah_vfs_storage::Entry> {
+    fn commit(&self) -> Result<vfs_contract::Entry> {
         let context = api::ErrorContext::storage(Operation::Write);
         let mut session = self
             .session
             .borrow_mut()
             .take()
             .ok_or_else(|| context.failure(Failure::Backend(BackendFailure::Closed)))?;
-        let entry = ah_vfs_storage::Entry::new(
+        let entry = vfs_contract::Entry::new(
             session.path.clone(),
-            EntryType::file(Some(session.size)),
+            StorageKind::file(),
+            Some(session.size),
             None,
         )
         .map_err(|_| context.failure(Failure::Contract(ContractViolation::InvalidEntry)))?;

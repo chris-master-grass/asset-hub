@@ -1,11 +1,11 @@
 //! Directory selection and pages encoded on the formal plugin protocol.
 use super::{DirectoryCheckpoint, DirectorySelection, Empty, List, Page, Reply, Value, page};
-use ah_vfs_storage as d;
 use prost::Message;
+use vfs_contract as d;
 
 const INVALID: d::ContractViolation = d::ContractViolation::InvalidPage;
 // A bounded path plus fixed-width metadata and protobuf field framing.
-const MAX_ENTRY_BYTES: usize = d::MAX_PATH_BYTES + 64;
+const MAX_ENTRY_BYTES: usize = d::MAX_PATH_BYTES + d::MAX_STORAGE_KIND_BYTES + 64;
 
 pub fn encode_selection(selection: &d::adapter::DirectorySelection) -> DirectorySelection {
     DirectorySelection {
@@ -17,7 +17,7 @@ pub fn encode_selection(selection: &d::adapter::DirectorySelection) -> Directory
 pub fn decode_selection(
     value: DirectorySelection,
 ) -> Result<d::adapter::DirectorySelection, d::ContractViolation> {
-    let address = d::StoragePath::try_from(value.address).map_err(|_| INVALID)?;
+    let address = d::StoragePath::try_from(value.address.as_str()).map_err(|_| INVALID)?;
     let identity = value.identity.as_slice().try_into().map_err(|_| INVALID)?;
     Ok(d::adapter::DirectorySelection::from_lookup(
         address,
@@ -33,7 +33,7 @@ fn decode_cursor(
     selection: d::adapter::DirectorySelection,
     after: &str,
 ) -> Result<d::DirectoryCursor, d::ContractViolation> {
-    let after = d::EntryName::parse(after).map_err(|_| INVALID)?;
+    let after = d::EntryName::try_from(after).map_err(|_| INVALID)?;
     d::DirectoryCursor::from_checkpoint(selection, after).map_err(|_| INVALID)
 }
 
@@ -112,7 +112,9 @@ pub fn decode_page(
     }
     let next = match value.completion.ok_or(INVALID)? {
         page::Completion::End(_) => None,
-        page::Completion::After(name) => Some(d::EntryName::try_from(name).map_err(|_| INVALID)?),
+        page::Completion::After(name) => {
+            Some(d::EntryName::try_from(name.as_str()).map_err(|_| INVALID)?)
+        }
     };
     let mut entries = Vec::new();
     while !data.is_empty() {

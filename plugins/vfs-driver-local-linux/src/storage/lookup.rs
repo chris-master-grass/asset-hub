@@ -4,19 +4,19 @@ use ah_vfs::application::port::{
     DirectoryBindings, EntrySlot, LookupScope, ObservedEntry, OperationLookup, StorageFileReader,
     StorageFileWriter, StorageFuture,
 };
-use ah_vfs_storage::{
-    AttributeRequest, AttributeResult, BackendFailure, ContractViolation, CreateDirectoryRequest,
-    Entry, EntryName, EntryType, Failure, LinkTarget, ListRequest, Operation, ReadLinkRequest,
-    ReadRequest, Rejection, RemoveKind, RemoveRequest, RenameMode, RenameRequest, StatRequest,
-    StorageError, StoragePath, WriteRequest,
-    adapter::{DirectorySelection, RenameDestination},
-};
 use cap_std::fs::{Dir, File};
 use rustix::fs::{Mode, OFlags, ResolveFlags, fstat, mkdirat, openat2, readlinkat};
 use rustix::io::Errno;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
+};
+use vfs_contract::{
+    AttributeRequest, AttributeResult, BackendFailure, ContractViolation, CreateDirectoryRequest,
+    Entry, EntryName, Failure, LinkTarget, ListRequest, Operation, ReadLinkRequest, ReadRequest,
+    Rejection, RemoveKind, RemoveRequest, RenameMode, RenameRequest, StatRequest, StorageError,
+    StorageKind, StoragePath, WriteRequest,
+    adapter::{DirectorySelection, RenameDestination},
 };
 
 fn failure(operation: Operation, reason: Failure) -> StorageError {
@@ -144,7 +144,7 @@ impl OperationLookup for LocalLookup {
                 .get::<Selected>(parent)
                 .ok_or_else(|| stale(op))?
                 .clone();
-            if parent.entry.entry_type() != EntryType::Directory {
+            if !parent.entry.is_directory() {
                 return Err(rejected(op, Rejection::NotDirectory));
             }
             let path = parent
@@ -192,7 +192,7 @@ impl OperationLookup for LocalLookup {
         Box::pin(async move {
             let op = self.operation();
             let selected = self.scope.get::<Selected>(entry).ok_or_else(|| stale(op))?;
-            if selected.entry.entry_type() != EntryType::Symlink {
+            if !selected.entry.is_symlink() {
                 return Err(rejected(op, Rejection::NotSymlink));
             }
             let file = selected.file.clone();
@@ -218,7 +218,7 @@ impl OperationLookup for LocalLookup {
                 .bound_slot(op, slot, request.path())?
                 .require_entry(op)?;
             request
-                .check_target(selected.entry.entry_type())
+                .check_target(selected.entry.storage_kind())
                 .map_err(|reason| rejected(op, reason))?;
             self.verify().await?;
             blocking(op, false, move || link_bytes(op, &selected.file)).await
@@ -249,7 +249,7 @@ impl OperationLookup for LocalLookup {
                 .bound_slot(op, slot, request.path())?
                 .require_entry(op)?;
             request
-                .check_target(entry.entry.entry_type())
+                .check_target(entry.entry.storage_kind())
                 .map_err(|reason| rejected(op, reason))?;
             self.verify().await?;
             blocking(op, false, move || {
@@ -271,7 +271,7 @@ impl OperationLookup for LocalLookup {
             let slot = self.bound_slot(op, slot, request.path())?;
             self.verify().await?;
             request
-                .check_target(slot.entry.as_ref().map(|entry| entry.entry.entry_type()))
+                .check_target(slot.entry.as_ref().map(|entry| entry.entry.storage_kind()))
                 .map_err(|reason| rejected(op, reason))?;
             blocking(op, false, move || {
                 slot.verify_absence(op)?;
@@ -291,7 +291,7 @@ impl OperationLookup for LocalLookup {
             let op = Operation::CreateDirectory;
             let slot = self.bound_slot(op, slot, request.path())?;
             request
-                .check_target(slot.entry.as_ref().map(|entry| entry.entry.entry_type()))
+                .check_target(slot.entry.as_ref().map(|entry| entry.entry.storage_kind()))
                 .map_err(|reason| rejected(op, reason))?;
             self.verify().await?;
             self.missing.remove(request.path());
@@ -311,7 +311,7 @@ impl OperationLookup for LocalLookup {
             let slot = self.bound_slot(op, slot, request.path())?;
             let entry = slot.require_entry(op)?;
             request
-                .check_target(entry.entry.entry_type())
+                .check_target(entry.entry.storage_kind())
                 .map_err(|reason| rejected(op, reason))?;
             self.verify().await?;
             blocking(op, true, move || {
@@ -359,7 +359,7 @@ impl OperationLookup for LocalLookup {
         Box::pin(async move {
             let op = Operation::List;
             let entry = self.bound_entry(op, slot, entry, request.directory())?;
-            if request.after().is_some() || entry.entry.entry_type() != EntryType::Directory {
+            if request.after().is_some() || !entry.entry.is_directory() {
                 return Err(failure(op, Failure::InvalidBinding));
             }
             self.verify().await?;
@@ -480,33 +480,38 @@ fn rename(
     use rustix::fs::{RenameFlags, renameat_with};
     let op = Operation::Rename;
     let selected = source.require_entry(op)?;
-    let kind = selected.entry.entry_type();
+    let kind = selected.entry.storage_kind();
     let same_slot = source.name == destination.name
         && identity(op, &source.parent.file)? == identity(op, &destination.parent.file)?;
     let observed = match &destination.entry {
         None => RenameDestination::Missing,
         Some(target)
             if !same_slot
-                && target.entry.entry_type() == EntryType::Directory
+                && target.entry.is_directory()
                 && request.mode() == RenameMode::Replace
-                && kind == EntryType::Directory
+                && kind == &StorageKind::directory()
                 && !empty_directory(&target.file)? =>
         {
             RenameDestination::NonEmptyDirectory
         }
-        Some(target) => RenameDestination::Occupied(target.entry.entry_type()),
+        Some(target) => RenameDestination::Occupied(target.entry.storage_kind()),
     };
     request
         .decide_destination(kind, observed)
         .map_err(|reason| rejected(op, reason))?;
-    let result =
-        Entry::new(destination.path.clone(), kind, selected.entry.modified()).map_err(|cause| {
-            StorageError::without_effects(
-                op,
-                Failure::Contract(ContractViolation::InvalidEntry),
-                Some(Box::new(cause)),
-            )
-        })?;
+    let result = Entry::new(
+        destination.path.clone(),
+        kind.clone(),
+        selected.entry.size(),
+        selected.entry.modified(),
+    )
+    .map_err(|cause| {
+        StorageError::without_effects(
+            op,
+            Failure::Contract(ContractViolation::InvalidEntry),
+            Some(Box::new(cause)),
+        )
+    })?;
     verify()?;
     if same_slot {
         return Ok(result);
@@ -619,7 +624,7 @@ fn create_child(
                 let file = open_child(op, &slot.parent, slot.name.as_str())?;
                 let mut observed = lock_observations(observed, op)?;
                 let selected = observe_selected(op, &mut observed, slot.path.clone(), file)?;
-                if selected.entry.entry_type() != EntryType::Directory {
+                if !selected.entry.is_directory() {
                     return Err(failure(op, Failure::Backend(BackendFailure::Other)));
                 }
                 Ok(selected)
@@ -759,7 +764,7 @@ pub(super) fn list_replaced(resuming: bool) -> StorageError {
 
 pub(super) fn reopen_listing_directory(
     root: &Dir,
-    selection: &ah_vfs_storage::adapter::DirectorySelection,
+    selection: &vfs_contract::adapter::DirectorySelection,
     resuming: bool,
 ) -> Result<Dir, StorageError> {
     let op = Operation::List;
@@ -788,8 +793,8 @@ mod tests {
     #[tokio::test]
     async fn cross_device_rename_leaves_both_slots_unchanged()
     -> Result<(), Box<dyn std::error::Error>> {
-        use ah_vfs_storage::{MutationOutcome, RenameMode};
         use std::os::unix::fs::MetadataExt;
+        use vfs_contract::{MutationOutcome, RenameMode};
 
         let source = tempfile::tempdir()?;
         let Ok(destination) = tempfile::tempdir_in("/dev/shm") else {
@@ -803,6 +808,7 @@ mod tests {
         std::fs::write(&from, b"original")?;
         let root = Dir::open_ambient_dir("/", cap_std::ambient_authority())?;
         let storage = super::super::LinuxLocalStorage {
+            kinds: Arc::new(vfs_contract::StorageKindRegistry::builder().build()?),
             root: "/".into(),
             dir: Arc::new(root),
             directory_bindings: Arc::default(),
@@ -833,7 +839,7 @@ mod tests {
         let root = Dir::open_ambient_dir(directory.path(), cap_std::ambient_authority())?;
         let mut lookup = LocalLookup::new(Arc::new(root), Arc::default(), Operation::ReadLink);
         let root = lookup.root().await?;
-        let name = EntryName::parse("link")?;
+        let name = EntryName::try_from("link")?;
         let link = lookup.observe(&root, &name).await?;
 
         std::fs::rename(directory.path().join("link"), directory.path().join("old"))?;
@@ -845,13 +851,13 @@ mod tests {
                 &root,
                 &name,
                 &link,
-                ah_vfs_storage::ReadLinkRequest::new(link.entry().path().clone()),
+                vfs_contract::ReadLinkRequest::new(link.entry().path().clone()),
             )
             .await
             .err()
             .ok_or("replaced link passed verification")?;
         assert_eq!(error.failure(), Failure::Rejected(Rejection::Conflict));
-        assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unchanged);
+        assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unchanged);
         Ok(())
     }
 
@@ -863,8 +869,8 @@ mod tests {
             cap_std::ambient_authority(),
         )?);
         for kind in [RemoveKind::NonDirectory, RemoveKind::EmptyDirectory] {
-            let name = EntryName::parse("target")?;
-            let path = StoragePath::parse("target")?;
+            let name = EntryName::try_from("target")?;
+            let path = StoragePath::try_from("target")?;
             let target = directory.path().join(name.as_str());
             let old = directory.path().join("old");
             match kind {
@@ -890,7 +896,7 @@ mod tests {
                 .err()
                 .ok_or("replaced slot passed verification")?;
             assert_eq!(error.failure(), Failure::Rejected(Rejection::Conflict));
-            assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unchanged);
+            assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unchanged);
             assert!(target.exists());
             assert!(old.exists());
             match kind {
@@ -919,8 +925,10 @@ mod tests {
         let root = Arc::new(Dir::open_ambient_dir(base, cap_std::ambient_authority())?);
         let mut lookup = LocalLookup::new(root, Arc::default(), Operation::Remove);
         let root = lookup.root().await?;
-        let parent = lookup.observe(&root, &EntryName::parse("parent")?).await?;
-        let name = EntryName::parse("file")?;
+        let parent = lookup
+            .observe(&root, &EntryName::try_from("parent")?)
+            .await?;
+        let name = EntryName::try_from("file")?;
         let entry = lookup.observe(&parent, &name).await?;
 
         std::fs::rename(base.join("parent"), base.join("moved"))?;
@@ -930,15 +938,17 @@ mod tests {
             name: &name,
             entry: Some(&entry),
         };
-        let request =
-            RemoveRequest::new(StoragePath::parse("parent/file")?, RemoveKind::NonDirectory)?;
+        let request = RemoveRequest::new(
+            StoragePath::try_from("parent/file")?,
+            RemoveKind::NonDirectory,
+        )?;
         let error = lookup
             .execute_remove(slot, request)
             .await
             .err()
             .ok_or("replaced parent passed verification")?;
         assert_eq!(error.failure(), Failure::Rejected(Rejection::Conflict));
-        assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unchanged);
+        assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unchanged);
         assert_eq!(std::fs::read(base.join("moved/file"))?, b"observed");
         assert_eq!(std::fs::read(base.join("other/file"))?, b"referent");
         Ok(())
@@ -955,7 +965,7 @@ mod tests {
         let op = Operation::Remove;
         let mut retired = LocalLookup::new(root.clone(), Arc::default(), op);
         let parent = retired.root().await?;
-        let name = EntryName::parse("file")?;
+        let name = EntryName::try_from("file")?;
         let file = retired.observe(&parent, &name).await?;
         drop(retired);
         let current = LocalLookup::new(root, Arc::default(), op);
@@ -971,7 +981,7 @@ mod tests {
             .err()
             .ok_or("retired binding accepted")?;
         assert_eq!(error.failure(), Failure::Backend(BackendFailure::Stale));
-        assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unchanged);
+        assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unchanged);
         assert_eq!(std::fs::read(directory.path().join("file"))?, b"unchanged");
         Ok(())
     }
@@ -984,8 +994,8 @@ mod tests {
         let mut lookup =
             LocalLookup::new(Arc::new(root), Arc::default(), Operation::CreateDirectory);
         let parent = lookup.root().await?;
-        let name = EntryName::parse("occupied")?;
-        let address = StoragePath::parse("occupied")?;
+        let name = EntryName::try_from("occupied")?;
+        let address = StoragePath::try_from("occupied")?;
         let original = lookup
             .observe(&parent, &name)
             .await
@@ -1008,7 +1018,7 @@ mod tests {
             .err()
             .ok_or("mkdir accepted an occupied slot")?;
         assert_eq!(error.failure(), Failure::Rejected(Rejection::AlreadyExists));
-        assert_eq!(error.outcome(), ah_vfs_storage::MutationOutcome::Unchanged);
+        assert_eq!(error.outcome(), vfs_contract::MutationOutcome::Unchanged);
         assert_eq!(std::fs::read(target)?, b"other writer");
         Ok(())
     }

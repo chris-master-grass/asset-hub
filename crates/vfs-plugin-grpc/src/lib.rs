@@ -1,7 +1,6 @@
 //! Host-side gRPC transport. Plugin servers depend on vfs-plugin-grpc-server.
 
 use ah_vfs::application::driver_error::{DriverError, LifecycleError, LifecycleFailure};
-use ah_vfs_storage::{BackendFailure, ContractViolation, Failure, Rejection};
 use std::{
     net::IpAddr,
     sync::{
@@ -16,6 +15,7 @@ use tonic::{
     metadata::{Ascii, MetadataValue},
     transport::{Channel, Endpoint},
 };
+use vfs_contract::{BackendFailure, ContractViolation, Failure, Rejection};
 use vfs_plugin_codec as c;
 use vfs_plugin_host::{OpenFuture, OpenedStorage, SessionTransport, Transport, TransportFuture};
 use vfs_plugin_protocol::{self as p, Operation as Op, Value};

@@ -8,13 +8,13 @@ use super::{
     policy::IntermediateSymlinks,
 };
 use crate::application::port::{Storage, StorageFileReader, StorageFileWriter, StorageFuture};
-use ah_vfs_storage::{
+use vfs_contract::{
     ContractViolation, DirectoryPage, Entry, Failure, Operation, StorageError, StoragePath,
     adapter::DirectorySelection,
 };
 
 /// Per-call inputs for resolving pathname operands on the opened storage instance.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LookupContext {
     /// An instance-relative base address for relative operands. Each lookup
     /// resolves it from the instance root without following links in the base.
@@ -24,6 +24,39 @@ pub struct LookupContext {
     pub working_directory: StoragePath,
     /// The policy for links before the final component of an operand.
     pub intermediate_symlinks: IntermediateSymlinks,
+}
+
+impl Default for LookupContext {
+    fn default() -> Self {
+        Self {
+            working_directory: StoragePath::root(),
+            intermediate_symlinks: IntermediateSymlinks::default(),
+        }
+    }
+}
+
+pub(crate) async fn checked_page(
+    storage: &(impl Storage + ?Sized),
+    bound: &vfs_contract::adapter::BoundListRequest,
+) -> Result<DirectoryPage, StorageError> {
+    let page = storage.list_page(bound).await?;
+    let invalid = |cause| {
+        StorageError::without_effects(
+            Operation::List,
+            Failure::Contract(ContractViolation::InvalidPage),
+            cause,
+        )
+    };
+    page.validate_against(bound)
+        .map_err(|cause| invalid(Some(Box::new(cause))))?;
+    if page
+        .entries()
+        .iter()
+        .any(|entry| !storage.storage_kinds().contains(entry.storage_kind()))
+    {
+        return Err(invalid(None));
+    }
+    Ok(page)
 }
 
 /// VFS operations on one opened backend namespace. The resolver owns lookup
@@ -75,15 +108,7 @@ pub trait StorageOperations: Storage {
                     Some(Box::new(cause)),
                 )
             })?;
-            let page = self.list_page(&bound).await?;
-            page.validate_against(&bound).map_err(|cause| {
-                StorageError::without_effects(
-                    Operation::List,
-                    Failure::Contract(ContractViolation::InvalidPage),
-                    Some(Box::new(cause)),
-                )
-            })?;
-            Ok(page)
+            checked_page(self, &bound).await
         })
     }
 

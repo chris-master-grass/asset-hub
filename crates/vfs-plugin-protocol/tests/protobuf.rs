@@ -118,11 +118,13 @@ fn missing_alternatives_unknown_enums_and_invalid_numbers_are_rejected() -> Resu
             })
             .is_err()
         );
+    }
+    for kind in ["", "file", "core:file:extra", "bad id:special"] {
         assert!(
             p::from_reply(wire::Reply {
                 data: vec![],
                 result: Some(wire::reply::Result::Entry(wire::Entry {
-                    kind,
+                    kind: kind.into(),
                     ..Default::default()
                 }))
             })
@@ -204,7 +206,7 @@ fn bounds_apply_to_control_data_and_nested_configuration() {
 fn exported_descriptor_contains_the_complete_language_independent_contract() -> Result {
     let descriptor = prost_types::FileDescriptorSet::decode(p::FILE_DESCRIPTOR_SET)?;
     let file = descriptor.file.first().ok_or("schema")?;
-    assert_eq!(file.package.as_deref(), Some("assethub.vfs.v16"));
+    assert_eq!(file.package.as_deref(), Some("assethub.vfs.v17"));
     assert!(
         file.message_type
             .iter()
@@ -269,11 +271,11 @@ fn exported_descriptor_contains_the_complete_language_independent_contract() -> 
     for method in &file.service.first().ok_or("Plugin")?.method {
         assert_eq!(
             method.input_type.as_deref(),
-            Some(".assethub.vfs.v16.Request")
+            Some(".assethub.vfs.v17.Request")
         );
         assert_eq!(
             method.output_type.as_deref(),
-            Some(".assethub.vfs.v16.Reply")
+            Some(".assethub.vfs.v17.Reply")
         );
     }
     Ok(())
@@ -317,7 +319,7 @@ fn base_contract_negotiates_without_optional_features_but_requires_the_schema_pr
 #[test]
 fn only_the_current_protocol_revision_is_accepted() {
     for (major, minor) in [
-        (15, 0),
+        (p::PROTOCOL_MAJOR - 1, 0),
         (p::PROTOCOL_MAJOR + 1, 0),
         (p::PROTOCOL_MAJOR, p::PROTOCOL_MINOR + 1),
     ] {
@@ -429,7 +431,7 @@ fn read_preserves_absent_and_explicit_lengths() -> Result {
         assert_eq!(generation, 1);
         assert_eq!(slot.entry, Some(3));
         assert_eq!(request.path().as_str(), "file");
-        assert_eq!(request.range(), ah_vfs_storage::ReadRange::new(3, length)?);
+        assert_eq!(request.range(), vfs_contract::ReadRange::new(3, length)?);
     }
     Ok(())
 }
@@ -449,7 +451,7 @@ fn write_round_trips_binding_and_rejects_implicit_modes() -> Result {
     };
     assert!(slot.entry.is_none());
     assert_eq!(request.path().as_str(), "work/out");
-    assert_eq!(request.mode(), ah_vfs_storage::WriteMode::CreateOrReplace);
+    assert_eq!(request.mode(), vfs_contract::WriteMode::CreateOrReplace);
     for invalid in [
         p::BoundWrite {
             mode: 0,
@@ -518,11 +520,11 @@ fn mutations_round_trip_shared_bindings_and_reject_non_entry_addresses() -> Resu
     for (destination, expected) in [
         (
             "work/source",
-            ah_vfs_storage::RequestPathError::RenameSameAddress,
+            vfs_contract::RequestPathError::RenameSameAddress,
         ),
         (
             "work/source/child",
-            ah_vfs_storage::RequestPathError::RenameDestinationBelowSource,
+            vfs_contract::RequestPathError::RenameDestinationBelowSource,
         ),
     ] {
         let op = execute(p::BoundOp::Rename(p::BoundRename {
@@ -537,7 +539,7 @@ fn mutations_round_trip_shared_bindings_and_reject_non_entry_addresses() -> Resu
             .err()
             .ok_or("invalid rename accepted")?;
         assert!(matches!(error, p::bound::ExecutionError::RequestPath(cause) if cause == expected));
-        assert_eq!(error.failure(), ah_vfs_storage::Failure::InvalidRequest);
+        assert_eq!(error.failure(), vfs_contract::Failure::InvalidRequest);
     }
     for invalid in [
         p::BoundRename {
@@ -559,7 +561,7 @@ fn mutations_round_trip_shared_bindings_and_reject_non_entry_addresses() -> Resu
 
 #[test]
 fn equivalent_name_occupancy_has_its_own_wire_reason() -> Result {
-    use ah_vfs_storage as d;
+    use vfs_contract as d;
     let error = d::StorageError::without_effects(
         d::Operation::Rename,
         d::Failure::Rejected(d::Rejection::EquivalentNameOccupied),
@@ -576,11 +578,11 @@ fn equivalent_name_occupancy_has_its_own_wire_reason() -> Result {
 #[test]
 fn attribute_requests_carry_canonical_bound_targets_and_move_binary_values_without_copying()
 -> Result {
-    use ah_vfs_storage as d;
     use d::AttributeAction as A;
     use std::num::NonZeroUsize;
+    use vfs_contract as d;
 
-    let path = d::StoragePath::parse("work/entry")?;
+    let path = d::StoragePath::try_from("work/entry")?;
     let target = p::BoundAttribute {
         lookup: 2,
         entry: 4,
@@ -677,10 +679,10 @@ fn attribute_requests_carry_canonical_bound_targets_and_move_binary_values_witho
 
 #[test]
 fn attribute_replies_apply_limits_before_decoding_and_preserve_empty_values() -> Result {
-    use ah_vfs_storage::{
+    use std::num::NonZeroUsize;
+    use vfs_contract::{
         AttributeResult as R, XattrList, XattrName, adapter::AttributeExpectation as E,
     };
-    use std::num::NonZeroUsize;
     let limit = NonZeroUsize::new(20).ok_or("limit")?;
     let names = XattrList::new(
         vec![XattrName::parse("user.a")?, XattrName::parse("user.é")?],
@@ -735,7 +737,7 @@ fn attribute_replies_apply_limits_before_decoding_and_preserve_empty_values() ->
 
 #[test]
 fn listing_validates_limits_and_cursor_before_enumeration() -> Result {
-    use ah_vfs_storage as d;
+    use vfs_contract as d;
     let request = d::ListRequest::new(d::StoragePath::root(), d::PageSize::new(1)?);
     let selection = d::adapter::DirectorySelection::from_lookup(
         d::StoragePath::root(),
@@ -783,7 +785,6 @@ fn listing_validates_limits_and_cursor_before_enumeration() -> Result {
 
 #[test]
 fn entry_timestamps_preserve_absence_epoch_and_signed_subseconds() -> Result {
-    use ah_vfs_storage as d;
     use std::time::{Duration, UNIX_EPOCH};
 
     for modified in [
@@ -803,7 +804,7 @@ fn entry_timestamps_preserve_absence_epoch_and_signed_subseconds() -> Result {
     ] {
         let wire = p::Entry {
             path: "file".into(),
-            kind: p::EntryKind::File.into(),
+            kind: "core:file".into(),
             size: Some(0),
             modified,
         };
@@ -816,7 +817,7 @@ fn entry_timestamps_preserve_absence_epoch_and_signed_subseconds() -> Result {
             return Err("missing entry reply".into());
         };
         let entry = p::decode_entry(received)?;
-        assert_eq!(entry.entry_type(), d::EntryType::file(Some(0)));
+        assert_eq!(entry.size(), Some(0));
         assert_eq!(p::encode_entry(&entry)?, wire);
     }
 
@@ -856,17 +857,18 @@ fn entry_timestamps_preserve_absence_epoch_and_signed_subseconds() -> Result {
 
 #[test]
 fn page_replies_require_the_selected_directory_and_explicit_completion() -> Result {
-    use ah_vfs_storage as d;
     use p::page::Completion;
+    use vfs_contract as d;
 
-    let request = d::ListRequest::new(d::StoragePath::parse("docs")?, d::PageSize::new(1)?);
+    let request = d::ListRequest::new(d::StoragePath::try_from("docs")?, d::PageSize::new(1)?);
     let bound = request.into_bound(d::adapter::DirectorySelection::from_lookup(
-        d::StoragePath::parse("docs")?,
+        d::StoragePath::try_from("docs")?,
         d::adapter::DirectoryIdentity::from_bytes([7; 16]),
     ))?;
     let entry = d::Entry::new(
-        d::StoragePath::parse("docs/a")?,
-        d::EntryType::Directory,
+        d::StoragePath::try_from("docs/a")?,
+        d::StorageKind::directory(),
+        None,
         None,
     )?;
     let original = d::DirectoryPage::new(&bound, vec![entry], true)?;
@@ -914,7 +916,7 @@ fn page_replies_require_the_selected_directory_and_explicit_completion() -> Resu
     );
     let unrelated = p::Entry {
         path: "elsewhere/a".into(),
-        kind: p::EntryKind::Dir.into(),
+        kind: "core:directory".into(),
         ..Default::default()
     };
     let mut data = Vec::new();
@@ -925,7 +927,7 @@ fn page_replies_require_the_selected_directory_and_explicit_completion() -> Resu
 
 #[test]
 fn recognized_malformed_payloads_keep_their_category_after_decoding() -> Result {
-    use ah_vfs_storage::ContractViolation as C;
+    use vfs_contract::ContractViolation as C;
     for (result, data, expected) in [
         (
             p::Value::Chunk(p::Chunk { eof: false }),
@@ -957,5 +959,28 @@ fn recognized_malformed_payloads_keep_their_category_after_decoding() -> Result 
         p::CodecError::InvalidData.response_violation(),
         C::InvalidResponse
     );
+    Ok(())
+}
+
+#[test]
+fn pages_preserve_maximum_length_custom_kinds_and_addresses() -> Result {
+    use vfs_contract as d;
+    let parent = format!("{}/", "a".repeat(255)).repeat(15) + &"b".repeat(254);
+    let path = d::StoragePath::try_from(parent.as_str())?;
+    let child = path.join(&"c".parse()?)?;
+    assert_eq!(child.as_str().len(), d::MAX_PATH_BYTES);
+    let kind = format!("driver:{}", "X".repeat(d::MAX_STORAGE_KIND_BYTES - 7));
+    let request = d::ListRequest::new(path.clone(), d::PageSize::new(1)?);
+    let bound = request.into_bound(d::adapter::DirectorySelection::from_lookup(
+        path,
+        d::adapter::DirectoryIdentity::from_bytes([1; 16]),
+    ))?;
+    let entry = d::Entry::new(child, kind.parse()?, None, Some(std::time::UNIX_EPOCH))?;
+    let original = d::DirectoryPage::new(&bound, vec![entry], false)?;
+    let reply = p::encode_page(original.clone())?;
+    let Some(p::Value::Page(page)) = reply.result else {
+        return Err("expected directory page".into());
+    };
+    assert_eq!(p::decode_page(&bound, page, &reply.data)?, original);
     Ok(())
 }

@@ -4,13 +4,13 @@ use super::{
     path::PathExpr,
     policy::{ExistingTarget, MissingPolicy, PathLookup, SymlinkAction},
 };
-use ah_vfs_storage::{
+use getset::{CopyGetters, Getters};
+use thiserror::Error;
+use vfs_contract::{
     DirectoryCursor, ListBindingError, PageSize, Publication, ReadRange, RemoveKind, RenameMode,
     StoragePath, WriteMode,
     adapter::{BoundListRequest, DirectorySelection},
 };
-use getset::{CopyGetters, Getters};
-use thiserror::Error;
 
 /// Inspect the selected entry or the target of its final symbolic link.
 #[derive(Clone, Debug, Eq, PartialEq, Getters, CopyGetters)]
@@ -293,10 +293,10 @@ impl ListOperand {
     ) -> Result<BoundListRequest, ListBindingError> {
         let request = match &self.target {
             ListOperandTarget::Path(_) => {
-                ah_vfs_storage::ListRequest::new(selection.address().clone(), self.size)
+                vfs_contract::ListRequest::new(selection.address().clone(), self.size)
             }
             ListOperandTarget::Continue(cursor) => {
-                ah_vfs_storage::ListRequest::continuing(cursor.clone(), self.size)
+                vfs_contract::ListRequest::continuing(cursor.clone(), self.size)
             }
         };
         request.into_bound(selection)

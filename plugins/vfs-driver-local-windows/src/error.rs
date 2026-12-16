@@ -3,9 +3,9 @@
 use ah_vfs::application::driver_error::DriverError;
 use ah_vfs::application::driver_error::{LifecycleError, LifecycleFailure};
 use ah_vfs::domain::DriverKeyError;
-use ah_vfs_storage::{BackendFailure, Failure, Rejection};
 use std::{io, path::PathBuf};
 use thiserror::Error;
+use vfs_contract::{BackendFailure, Failure, Rejection};
 
 /// Classify native failures only at the adapter boundary; callers never inspect errno.
 pub(crate) fn io_failure(error: &io::Error) -> Failure {
@@ -24,7 +24,9 @@ pub(crate) fn io_failure(error: &io::Error) -> Failure {
 impl From<WindowsLocalDriverError> for DriverError {
     fn from(error: WindowsLocalDriverError) -> Self {
         let failure = match &error {
-            WindowsLocalDriverError::DriverKey(_) => LifecycleFailure::InvalidDeclaration,
+            WindowsLocalDriverError::DriverKey(_)
+            | WindowsLocalDriverError::Kind(_)
+            | WindowsLocalDriverError::Kinds(_) => LifecycleFailure::InvalidDeclaration,
             WindowsLocalDriverError::Dir { .. } => LifecycleFailure::Backend,
             _ => LifecycleFailure::InvalidRecord,
         };
@@ -36,6 +38,10 @@ impl From<WindowsLocalDriverError> for DriverError {
 pub enum WindowsLocalDriverError {
     #[error("driver key declaration is invalid")]
     DriverKey(#[from] DriverKeyError),
+    #[error("invalid storage kind")]
+    Kind(#[from] vfs_contract::StorageKindError),
+    #[error("invalid storage kinds")]
+    Kinds(#[from] vfs_contract::StorageKindRegistryError),
     #[error("local directory '{path}' is unavailable")]
     Dir {
         path: PathBuf,

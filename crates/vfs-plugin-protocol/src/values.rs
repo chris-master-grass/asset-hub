@@ -1,13 +1,13 @@
 //! Shared conversions for plugin metadata and declarations.
 use crate as p;
-use ah_vfs_storage::{
-    AttributeSupport, Capabilities, ContractViolation, DirectorySupport, Entry, EntryError,
-    EntryType, MutationBinding, PathError, Publication, ReadSupport, RenameMode, RenameSupport,
-    StoragePath, WriteSupport,
-};
 use std::{
     collections::BTreeSet,
     time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use vfs_contract::{
+    AttributeSupport, Capabilities, ContractViolation, DirectorySupport, Entry, EntryError,
+    MutationBinding, Publication, ReadSupport, RenameMode, RenameSupport, StorageKind, StoragePath,
+    StoragePathError, WriteSupport,
 };
 
 pub fn encode_capabilities(c: Capabilities) -> Vec<i32> {
@@ -153,7 +153,7 @@ pub fn decode_capabilities(names: &[i32]) -> Result<Capabilities, ContractViolat
 #[non_exhaustive]
 pub enum EntryValueError {
     #[error("invalid entry address")]
-    Path(#[from] PathError),
+    Path(#[from] StoragePathError),
     #[error("invalid entry metadata")]
     Entry(#[from] EntryError),
     #[error("invalid entry kind or size")]
@@ -201,13 +201,6 @@ pub fn decode_time(seconds: i64, nanos: u32) -> Result<SystemTime, EntryValueErr
 }
 
 pub fn encode_entry(entry: &Entry) -> Result<p::Entry, EntryValueError> {
-    let (kind, size) = match entry.entry_type() {
-        EntryType::File { size, .. } => (p::EntryKind::File, size),
-        EntryType::Directory => (p::EntryKind::Dir, None),
-        EntryType::Symlink => (p::EntryKind::Symlink, None),
-        EntryType::Other => (p::EntryKind::Other, None),
-        _ => return Err(EntryValueError::Shape),
-    };
     let modified = entry
         .modified()
         .map(encode_time)
@@ -215,27 +208,22 @@ pub fn encode_entry(entry: &Entry) -> Result<p::Entry, EntryValueError> {
         .map(|(seconds, nanos)| p::Timestamp { seconds, nanos });
     Ok(p::Entry {
         path: entry.path().as_str().into(),
-        kind: kind.into(),
-        size,
+        kind: entry.storage_kind().to_string(),
+        size: entry.size(),
         modified,
     })
 }
 
 pub fn decode_entry(entry: p::Entry) -> Result<Entry, EntryValueError> {
-    let kind = match (p::EntryKind::try_from(entry.kind), entry.size) {
-        (Ok(p::EntryKind::File), size) => EntryType::file(size),
-        (Ok(p::EntryKind::Dir), None) => EntryType::Directory,
-        (Ok(p::EntryKind::Symlink), None) => EntryType::Symlink,
-        (Ok(p::EntryKind::Other), None) => EntryType::Other,
-        _ => return Err(EntryValueError::Shape),
-    };
+    let kind = StorageKind::try_from(entry.kind.as_str()).map_err(|_| EntryValueError::Shape)?;
     let modified = entry
         .modified
         .map(|time| decode_time(time.seconds, time.nanos))
         .transpose()?;
     Ok(Entry::new(
-        StoragePath::try_from(entry.path)?,
+        StoragePath::try_from(entry.path.as_str())?,
         kind,
+        entry.size,
         modified,
     )?)
 }
